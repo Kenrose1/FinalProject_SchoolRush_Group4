@@ -358,14 +358,21 @@ const HAZARD_DATA := {
 	## which made it hover over the lane; the sheet is built with the far post
 	## stretched down to the same ground line so both bases sit on the road and
 	## the sprite's bottom edge is the ground contact. The beam still crosses the
-	## hitbox at 398/978 of the art height, so at scale 0.22 the art is 301x215 px
-	## and that low end of the beam hangs at ~88 px - head height on a 113 px
-	## Elias - while its far end climbs to ~175 px. The hitbox hangs on the beam
-	## (hitbox_y 88) instead of starting at the road: a standing hitbox (102 px)
-	## overlaps it by 14 px, a sliding one (51 px) clears it by 37 px, and the
-	## crouched slide art (top ~68 px) stays ~20 px under it. The band is 36 px
-	## tall, matching the painted beam's thickness at its low end instead of
-	## standing proud of the art.
+	## hitbox at 398/978 of the art height, so at scale 0.261 the art is 357x255 px
+	## and that low end of the beam hangs at ~104 px, while its far end climbs to
+	## ~207 px. The hitbox hangs on the beam (hitbox_y 104) instead of starting at
+	## the road: a standing hitbox (132.7 px on screen) overlaps it by 28 px, a
+	## sliding one (66.3 px) clears it by 38 px, and the crouched slide art (top
+	## ~103 px) just fits under it.
+	##
+	## 104 is the highest the band can hang: the standing box is 132.7 px tall and
+	## the duck has to stay a duck, so the band's top (underside + 36) must still
+	## meet him - past 104.7 px he would walk under the beam untouched and the
+	## barrier would be a jump-over prop. Hanging it at the ceiling is what buys
+	## the extra room for the slide art, which was drawn ~40% smaller than the
+	## rest of Elias and read as a different, tinier character beside run/jump.
+	## The band is 36 px tall, the painted beam's low-end thickness at this scale
+	## near enough, so it does not stand proud of the art.
 	##
 	## The band is 96 px wide, not the art's 301: sliding makes Elias 51 px tall
 	## for SLIDE_DURATION (0.55 s = 231 px of road), and the lethal band plus his
@@ -375,8 +382,8 @@ const HAZARD_DATA := {
 	## slack either side of the duck.
 	HazardKind.BARRICADE: {
 		"texture": "res://assets/hazards/haz_barricade.png",
-		"scale": 0.22, "hitbox_w": 96.0, "hitbox_h": 36.0,
-		"clearance": 0.0, "hitbox_y": 88.0,
+		"scale": 0.261, "hitbox_w": 96.0, "hitbox_h": 36.0,
+		"clearance": 0.0, "hitbox_y": 104.0,
 		"overhead": true, "frames": 0, "extra_speed": 0.0,
 		"zones": [Zone.STREET],
 	},

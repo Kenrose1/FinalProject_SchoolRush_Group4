@@ -499,8 +499,8 @@ func _apply_pose() -> void:
 	sprite.position = Vector2(0.0, -GameConfig.PLAYER_SPRITE_HEIGHT * sprite_scale.y * 0.5)
 	# A crouched slide drags along the road instead of banking: the lean is
 	# decorative, and 6 degrees of it swings the crouch's top corner into the
-	# barricade beam (see the art clearance test - 88.9 px of art under an
-	# 88 px beam leaves no room for a lean).
+	# barricade beam (see the art clearance test - the crouch tops out just
+	# under the 104 px beam, so there is no room for a lean at all).
 	sprite.rotation = deg_to_rad(0.0 if is_sliding else _lean)
 
 	# Blink while invulnerable so the i-frame window is readable. A shield

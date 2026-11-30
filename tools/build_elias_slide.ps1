@@ -7,8 +7,9 @@
 #
 # Frames are drawn on a 180x189 canvas with the art's ground line on y=186,
 # matching the idle/slide canvases the sprite is anchored to (the frame bottom
-# is the lane baseline). The figure is scaled to the 185 px standing height of
-# the rest of the Elias art, and each cell is centred on its painted bounds.
+# is the lane baseline). The figure is drawn at the largest scale the barricade
+# beam allows (see targetFigure below), and each cell is centred on its painted
+# bounds.
 #
 # Run from the repository root:  powershell -File tools\build_elias_slide.ps1
 
@@ -26,15 +27,17 @@ $sheetGround = 180
 # Painted height of the sheet's standing pose (cell 7) and the height these
 # frames are drawn at.
 #
-# Deliberately shorter than the 185 px standing art: the only thing Elias slides
-# under is the road barrier, whose painted beam underside hangs (511 - 141) px
-# of its 511 px height above the road - 99.6 px at its 0.27 scale. The Player
-# node renders the sprite at 0.6 x 1.3 = 0.78, so art taller than ~128 canvas px
-# pokes through the beam while the 51 px slide hitbox still clears it. At 140
-# the crouch entry is 113 canvas px (88 px on screen), a real duck under the
-# beam, and the lying poses land near the old slide art's height.
+# Capped by the road barrier, the only thing Elias slides under. Its beam now
+# hangs as high as a standing hitbox can still reach (104 world px), and the
+# Player node renders the sprite at 0.6 x 1.3 = 0.78, so a frame may draw at
+# most 104 / 0.78 = 133 canvas px above the stride line (the texture bottom, y=189
+# - _apply_pose anchors that, not the painted ground line) before it pokes
+# through the beam. At 164 the crouch entry tops out at ~132.7 canvas px, which
+# is that ceiling with rounding room - and still a jump from the 140 this used
+# to be cut at, which drew the whole slide ~40% smaller than the run/jump art
+# beside it.
 $sheetFigure = 166
-$targetFigure = 140
+$targetFigure = 164
 # Output canvas: as tall as the other states, wide enough for the extended
 # lying pose, with the ground line where the idle frames put it.
 $canvasW = 180

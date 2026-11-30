@@ -1111,7 +1111,14 @@ func _test_hazard() -> void:
 
 	# Every overhead kind must overlap a standing hitbox and clear a sliding one:
 	# that band is the whole reason the slide input exists.
-	var standing_top := -GameConfig.HITBOX_SIZE.y
+	# In world pixels: the band is written on the hazard, while the player's box
+	# is written on his 1.3-scaled node, so his on-screen height is 1.3x the
+	# number in GameConfig. Comparing them raw is how a band he can still walk
+	# into once read as "overlaps a standing player".
+	var probe := (load("res://scenes/player.tscn") as PackedScene).instantiate() as Node2D
+	var node_scale := probe.scale.y
+	probe.free()
+	var standing_top := -GameConfig.HITBOX_SIZE.y * node_scale
 	var sliding_top := standing_top * GameConfig.SLIDE_HITBOX_HEIGHT_FACTOR
 	for kind: int in GameConfig.HAZARD_DATA:
 		if not bool(GameConfig.HAZARD_DATA[kind]["overhead"]):
@@ -5440,10 +5447,10 @@ func _test_solvability_bot() -> void:
 
 	_check_near(cone.box_y_range().x, -64.0, 0.01,
 		"the cone's box starts 64 px above the road")
-	_check_near(beam.box_y_range().x, -124.0, 0.01,
+	_check_near(beam.box_y_range().x, -140.0, 0.01,
 		"the barricade's lethal band hangs under the beam")
-	_check_near(beam.box_y_range().y, -88.0, 0.01,
-		"and its underside sits at Elias's head height")
+	_check_near(beam.box_y_range().y, -104.0, 0.01,
+		"and its underside sits as high as a standing player can still reach")
 	_check_near(car.box_y_range().x, -100.0, 0.01, "the car's box is 100 px tall")
 
 	# Contact is measured on his *lean-widened* box: the 6 degree lane lean adds
@@ -5547,9 +5554,9 @@ const ART_EDGE_PX := 2.0
 ## The Player node is scaled 1.3 in scenes/player.tscn and both his art and his
 ## hitbox are children of it, so everything about him is 1.3x the figure written
 ## in GameConfig - while a hazard's band is written in world pixels directly.
-## Comparing a node-space crouch (68 px) with a world-space beam (88 px) is how
-## the slide was declared clear by 20 px while its head was actually level with
-## the beam. These checks measure what is drawn, in one space.
+## Comparing a node-space crouch with a world-space beam is how the slide was
+## once declared clear by 20 px while its head was actually level with the beam.
+## These checks measure what is drawn, in one space.
 func _test_art_clearance() -> void:
 	var scene := load("res://scenes/player.tscn") as PackedScene
 	_check(scene != null, "player scene loads for the clearance check")
