@@ -5256,14 +5256,11 @@ func _check_near(actual: float, expected: float, tolerance: float, label: String
 ## A dog runs 200 px/s faster than the rows, so left alone it catches the row it
 ## was spawned behind. The dog's lane is reserved away from rows, which means a
 ## two-lane row plus the dog shuts all three lanes at the same x - no lane change
-## survives that. The director now holds the dog behind the nearest hazard ahead
-## (a real distance gap, since a dog at row speed is still a chase).
-##
-## A car cannot be slowed that way: it is 700 px/s faster and exists to sweep
-## past, so a throttled car would trail its own row for the whole encounter.
-## The equivalent guarantee is on the rows instead - while a car is on the road
-## no row may close a second lane, so the car's lane plus one row lane still
-## leaves a lane open at every x.
+## survives that. A car does the same at 700 px/s. Neither can be slowed out of
+## it (a throttled special just trails its own row for the whole encounter), so
+## the guard sits on the rows: while a dog or car is out no row may close a
+## second lane, so its lane plus one row lane still leaves a lane open at every
+## x - and the special keeps the speed its encounter was designed around.
 func _test_dog_row_gap() -> void:
 	var scene := load("res://scenes/hazard.tscn") as PackedScene
 	var box := Node2D.new()
@@ -5302,25 +5299,22 @@ func _test_dog_row_gap() -> void:
 	_check(not wall_dog.requires_slide and not wall_a.requires_slide,
 		"and none of them is duckable, so nothing on the body saves him either")
 
-	# 3. Held back, the dog never closes on the row at all.
+	# 3. So while a dog is out, spawn_row never closes a second lane either.
 	box.queue_free()
 	await _physics_frames(2)
 	var box2 := Node2D.new()
 	add_child(box2)
 	director.hazards = box2
-	var lead := _place_hazard(scene, box2, GameConfig.HazardKind.DUMPSTER, 1,
-		GameConfig.PLAYER_X + 1800.0)
-	var guard := _place_hazard(scene, box2, GameConfig.HazardKind.DOG, 0,
-		GameConfig.PLAYER_X + 2400.0)
-	var closest := INF
-	for i in 200:
-		director.keep_dog_behind_rows(guard)
-		await _physics_frames(1)
-		closest = minf(closest, guard.position.x - lead.position.x)
-	_check(closest >= SpawnDirector.DOG_ROW_GAP - 25.0,
-		"held back, the dog never gets closer than the row gap (%.0f px)" % closest)
-	_check(guard.position.x > lead.position.x,
-		"and it is still behind the row when the run ends")
+	director._dog_reserved_lane = 0
+	_check(director.dog_on_road(), "a running dog counts as a special on the road")
+	var dog_widest := 0
+	for i in 60:
+		var dog_row: Array[int] = director.spawn_row(GameConfig.DOG_FIRST_DISTANCE,
+			GameConfig.RUN_SPEED)
+		dog_widest = maxi(dog_widest, dog_row.size())
+	_check_eq(dog_widest, 1, "no row closes a second lane while a dog is on the road")
+	director._dog_reserved_lane = -1
+	_check(not director.dog_on_road(), "with the dog gone the rows may widen again")
 
 	# 4. The car bunches the same way, and the car wall has the same shape.
 	var car_row := _place_hazard(scene, box2, GameConfig.HazardKind.DUMPSTER, 1,
@@ -5357,15 +5351,34 @@ func _test_dog_row_gap() -> void:
 	director._car_warnings = []
 	_check(not director.car_on_road(), "with the car gone the rows may widen again")
 
-	# 6. A dog that starts too close is held until the gap opens, so even a
-	# badly-placed entry cannot arrive on top of the row.
-	var crowded := _place_hazard(scene, box2, GameConfig.HazardKind.DOG, 0,
-		lead.position.x + 60.0)
-	director.keep_dog_behind_rows(crowded)
-	_check(crowded.speed_override, "the guard takes the dog's speed over")
-	_check_near(crowded.extra_speed, -crowded.speed, 0.01,
-		"a dog that starts on a row's tail is held still until the gap opens")
+	# 6. A dog with a row straight in front of it still runs. The guard is on the
+	# rows, not on the dog's speed: the old distance throttle froze a dog for
+	# good as soon as rows were closer together than the gap it wanted, and a
+	# dog that never enters is a hazard the player never meets.
 	box2.queue_free()
+	await _physics_frames(2)
+	var box3 := Node2D.new()
+	add_child(box3)
+	director.hazards = box3
+	director._next_dog_distance = 1.0e9
+	_place_hazard(scene, box3, GameConfig.HazardKind.DUMPSTER, 1,
+		GameConfig.PLAYER_X + 2000.0)
+	var running := _place_hazard(scene, box3, GameConfig.HazardKind.DOG, 0,
+		GameConfig.PLAYER_X + 2400.0)
+	director._active_dog = running
+	director._dog_reserved_lane = 0
+	var start_x := running.position.x
+	for i in 90:
+		director.tick(1.0 / 60.0, GameConfig.RUN_SPEED, 100.0)
+		await _physics_frames(1)
+	_check(running.position.x < start_x - 400.0,
+		"a dog with a row right ahead of it still runs (%.0f px in 1.5 s)"
+			% (start_x - running.position.x))
+	_check(running.position.x > GameConfig.PLAYER_X,
+		"and it has not leapt past the player in the same breath")
+	box3.queue_free()
+	director._active_dog = null
+	director._dog_reserved_lane = -1
 	director.queue_free()
 	await _physics_frames(2)
 

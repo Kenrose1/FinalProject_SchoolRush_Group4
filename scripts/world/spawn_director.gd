@@ -33,13 +33,12 @@ const CAR_WARNING_TEXTURE := preload(
 ## spread evenly across lanes instead of randomly loading one lane over time.
 const LANE_BALANCE_WINDOW := 6
 
-## How far behind the nearest hazard the dog is held. The dog runs 200 px/s
-## faster than the rows, so left alone it catches the row it was spawned behind
-## and arrives on the player's box at the same instant as a two-lane row - and
-## with the dog's lane reserved, that shuts all three lanes at once. Anything
-## past one prop plus the player's box (~190 px) decouples them in time; 420
-## leaves a comfortable gap even for the widest row prop.
-const DOG_ROW_GAP := 420.0
+## No row may close a second lane while a dog or car is on the road (see
+## special_on_road): its own lane is reserved away from rows, so two lanes stay
+## closed at most and one is always reachable. This replaces the old practice of
+## slowing the dog down - rows get as close as 230 px at the end of the ramp, so
+## any distance gap worth keeping was wider than the gap between rows and the
+## dog froze for good.
 
 var hazards: Node2D = null
 var _rng := RandomNumberGenerator.new()
@@ -181,7 +180,6 @@ func tick(
 		return
 	_refresh_dog_reservation()
 	_refresh_cars()
-	keep_dog_behind_rows()
 	_update_dog_barks()
 	_refresh_coin_reservation()
 	if distance >= _next_dog_distance and _dog_reserved_lane < 0:
@@ -231,13 +229,11 @@ func spawn_row(
 	var lanes := generate_pattern(
 		distance, _rng, _dog_reserved_lane, _coin_run_lane, _car_reserved_lanes(),
 		recent_counts)
-	# The car's version of the dog's row gap. It runs 700 px/s faster than the
-	# rows and overtakes them, so slowing it like the dog would leave it
-	# trailing its own row for the whole encounter and the pass it exists for
-	# would never happen. Instead no row may close a second lane while a car is
-	# out: the car's lane plus one row lane still leaves a lane open at every x,
-	# which is the same guarantee the dog's gap gives by distance.
-	var lane_cap := 1 if car_on_road() else GameConfig.LANE_COUNT - 1
+	# A special runs faster than the rows and overtakes them, so its own lane
+	# plus a two-lane row would shut all three at one x. Keeping the rows to one
+	# lane while one is out leaves a lane open at every x, with the special at
+	# full speed.
+	var lane_cap := 1 if special_on_road() else GameConfig.LANE_COUNT - 1
 	while lanes.size() > lane_cap:
 		lanes.pop_back()
 	_recent_blocked_rows.append(lanes.duplicate())
@@ -421,45 +417,16 @@ func _try_start_dog_encounter(distance: float, speed: float, zone: int = -1) -> 
 	return true
 
 
-## Hold the active dog back so it never arrives on top of a row. Once it is
-## within DOG_ROW_GAP of the nearest hazard ahead the extra speed bleeds off,
-## so it settles in behind that row and reaches the player after it. The gap is
-## preserved by construction: both then travel at the world speed.
-## [param dog] defaults to the live encounter's dog; the suite passes its own so
-## the guard can be exercised without waiting for a real warning.
-func keep_dog_behind_rows(dog: Hazard = null) -> void:
-	var mover := dog if dog != null else _active_dog
-	if not is_instance_valid(mover) or mover.is_queued_for_deletion() or hazards == null:
-		return
-	dog = mover
-	var closest := -1.0
-	for child in hazards.get_children():
-		if not (child is Hazard) or child == dog:
-			continue
-		var other := child as Hazard
-		# Everything travels left and the dog travels fastest, so a hazard
-		# "ahead" of it is one further left.
-		if other.position.x >= dog.position.x:
-			continue
-		var gap := dog.position.x - other.position.x
-		if closest < 0.0 or gap < closest:
-			closest = gap
-	var cruise := float(GameConfig.HAZARD_DATA[GameConfig.HazardKind.DOG].get(
-		"extra_speed", 0.0))
-	dog.speed_override = true
-	if closest < 0.0:
-		dog.extra_speed = cruise
-		return
-	if closest < DOG_ROW_GAP:
-		# Already too close to trail cleanly. Only happens at the spawn point,
-		# where the dog is still off screen: stand still until the row ahead has
-		# opened the gap, then run. It can never close on a row, because from the
-		# gap line it only ever bleeds speed off.
-		dog.extra_speed = -dog.speed
-		return
-	# Bleed the extra off over the last stretch so it does not chatter
-	# between full speed and none at the gap line.
-	dog.extra_speed = cruise * clampf((closest - DOG_ROW_GAP) / 140.0, 0.0, 1.0)
+## True while a dog is warned or running: rows must not close a second lane.
+func dog_on_road() -> bool:
+	if _dog_reserved_lane >= 0:
+		return true
+	return is_instance_valid(_active_dog) and not _active_dog.is_queued_for_deletion()
+
+
+## True while any special that overtakes rows is out (dog or car).
+func special_on_road() -> bool:
+	return dog_on_road() or car_on_road()
 
 
 ## True while a car is warned or driving: rows must not close a second lane.
