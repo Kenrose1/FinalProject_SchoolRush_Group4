@@ -76,6 +76,11 @@ const JUMP_PITCH_VARIATION := 0.05
 ## How long the cyan "blocked" tint lasts after a shield charge absorbs a hit.
 const SHIELD_FLASH_TIME := 0.25
 
+## Seconds the start-line pose is dissolved out over the running one when GO
+## starts the run. Long enough to soften the cut between a standing sip and a
+## stride, short enough that the two figures never read as a double image.
+const RUN_IN_BLEND_TIME := 0.12
+
 ## Touch: a drag shorter than this counts as a tap (jump). Anything longer is a
 ## swipe, resolved on the dominant axis.
 const TOUCH_SWIPE_MIN := 48.0
@@ -115,6 +120,7 @@ var waiting_at_start: bool = false:
 var _sfx_rng := RandomNumberGenerator.new()
 
 @onready var sprite: AnimatedSprite2D = $Sprite
+@onready var blend_sprite: AnimatedSprite2D = $Blend
 @onready var hitbox: Area2D = $Hitbox
 @onready var hitbox_shape: CollisionShape2D = $Hitbox/Shape
 @onready var land_dust: CPUParticles2D = $LandDust
@@ -126,6 +132,9 @@ var _sfx_rng := RandomNumberGenerator.new()
 
 ## Per-instance copy so sliding cannot resize shapes shared between players.
 var _box: RectangleShape2D
+## The dissolve running between the outgoing pose and the animation replacing
+## it (see _start_run_blend).
+var _blend_tween: Tween
 
 
 func _ready() -> void:
@@ -503,6 +512,10 @@ func _apply_pose() -> void:
 	# under the 104 px beam, so there is no room for a lean at all).
 	sprite.rotation = deg_to_rad(0.0 if is_sliding else _lean)
 
+	# The dying pose rides the same transform as the live one while it fades.
+	if blend_sprite.visible:
+		_copy_sprite_pose()
+
 	# Blink while invulnerable so the i-frame window is readable. A shield
 	# absorb tints him cyan for a beat, so the block reads as a block.
 	var alpha := 1.0
@@ -549,8 +562,49 @@ func _update_animation() -> void:
 func _play(anim: StringName) -> void:
 	if _current_anim == anim:
 		return
+	var previous := _current_anim
 	_current_anim = anim
+	# GO ends the start-line idle under the "GO!" beat. Cutting straight from a
+	# standing sip to a stride is the one snap the player sees every run, so the
+	# pose he was holding is dissolved out over the first running frames.
+	if previous == &"idle" and anim == &"run":
+		_start_run_blend()
 	sprite.play(anim)
+
+
+## Draw the idle frame Elias was showing on the second sprite and fade it out
+## over RUN_IN_BLEND_TIME while the run cycle plays underneath, turning the
+## hand-off at GO into a dissolve instead of a pop.
+func _start_run_blend() -> void:
+	if blend_sprite == null or sprite.sprite_frames == null:
+		return
+	if _blend_tween != null and _blend_tween.is_valid():
+		_blend_tween.kill()
+	blend_sprite.sprite_frames = sprite.sprite_frames
+	blend_sprite.play(&"idle")
+	blend_sprite.pause()
+	blend_sprite.frame = maxi(sprite.frame, 0)
+	blend_sprite.flip_h = sprite.flip_h
+	blend_sprite.flip_v = sprite.flip_v
+	blend_sprite.modulate = Color(1.0, 1.0, 1.0, 1.0)
+	blend_sprite.visible = true
+	_copy_sprite_pose()
+	_blend_tween = create_tween()
+	_blend_tween.tween_property(blend_sprite, "modulate:a", 0.0, RUN_IN_BLEND_TIME)
+	_blend_tween.tween_callback(_end_run_blend)
+
+
+func _end_run_blend() -> void:
+	blend_sprite.visible = false
+
+
+## Keep the fading pose on the live sprite's transform: the lane lean and the
+## slide scale both move under it.
+func _copy_sprite_pose() -> void:
+	blend_sprite.position = sprite.position
+	blend_sprite.scale = sprite.scale
+	blend_sprite.rotation = sprite.rotation
+	blend_sprite.offset = sprite.offset
 
 
 ## Ground shadow that shrinks and fades as Elias rises.

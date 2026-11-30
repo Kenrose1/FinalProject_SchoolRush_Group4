@@ -749,6 +749,8 @@ func _test_player() -> void:
 		)
 		_check_eq(frames.get_animation_names().size(), 6, "six Elias animations exist")
 		_check_eq(frames.get_frame_count("run"), 12, "run animation has 12 frames")
+		_check_eq(frames.get_frame_count("idle"), 8, "idle animation has 8 frames")
+		_check(frames.get_animation_loop("idle"), "idle animation loops")
 		# The run sheet is re-cut from separate art, so its figure height is held
 		# to the idle figure's: that is the "same size as the other states"
 		# contract, and it is what the canvas height has to make room for.
@@ -4293,6 +4295,10 @@ func _test_countdown() -> void:
 	_check_eq(player.sprite.animation, &"run",
 		"GO switches Elias from the idle to the run cycle")
 	_check_eq(player._current_anim, &"run", "the animation state follows GO")
+	_check(player.blend_sprite.visible,
+		"GO dissolves the start-line pose into the run cycle")
+	_check_eq(player.blend_sprite.animation, &"idle",
+		"the dissolving pose is the idle frame he was holding")
 	_check_near(countdown.last_cue_offset, countdown.GO_CUE_OFFSET, 0.001,
 		"GO seeks the spoken GO hit")
 	_check(countdown.go_sfx.playing and countdown.cue_sfx.playing,

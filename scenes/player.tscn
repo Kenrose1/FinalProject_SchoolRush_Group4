@@ -49,6 +49,11 @@ color_ramp = SubResource("Gradient_dust_fade")
 sprite_frames = ExtResource("2_frames")
 animation = &"run"
 
+[node name="Blend" type="AnimatedSprite2D" parent="."]
+visible = false
+sprite_frames = ExtResource("2_frames")
+animation = &"idle"
+
 [node name="HitBurst" type="Sprite2D" parent="."]
 visible = false
 position = Vector2(0, -55)
