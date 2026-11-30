@@ -19,10 +19,18 @@ signal item_collected(kind: int)
 signal died
 signal caught
 
+## The start-line idles. Each run picks one of them, so a retry never waits the
+## same way twice; a variant whose sheet has not been cut yet is skipped.
+const IDLE_ANIMS := [&"idle_a", &"idle_b", &"idle_c"]
+
 ## Current lane tier (GameConfig.LANE_TOP / MIDDLE / BOTTOM).
 var lane: int = GameConfig.PLAYER_START_LANE
 ## Interpolated baseline Y of the current lane (the feet position).
 var lane_y: float = 0.0
+## Which start-line idle this run uses (see _pick_idle).
+var idle_anim: StringName = IDLE_ANIMS[0]
+## The idle the last run used, so a retry picks a different one.
+static var _last_idle: StringName = &""
 ## Height above the lane baseline while airborne, in pixels.
 var air_height: float = 0.0
 ## Vertical speed while airborne (positive = rising).
@@ -140,6 +148,7 @@ var _blend_tween: Tween
 func _ready() -> void:
 	lane_y = GameConfig.lane_y(lane)
 	_sfx_rng.randomize()
+	_pick_idle()
 	# Shop upgrades: bigger heart pool and starting shield charges.
 	max_health = GameConfig.shop_max_hearts(GameState.shop_level(GameConfig.ShopUpgrade.HEARTS))
 	health = max_health
@@ -239,6 +248,26 @@ func set_run_speed_scale(scale: float) -> void:
 		GameConfig.RUN_ANIM_SPEED_SCALE_MIN, GameConfig.RUN_ANIM_SPEED_SCALE_MAX)
 	if _current_anim == &"run" and is_instance_valid(sprite):
 		sprite.speed_scale = run_speed_scale
+
+
+## Pick this run's start-line idle from the variants the frames resource has,
+## skipping the one the last run used unless it is the only one left.
+func _pick_idle() -> void:
+	var available: Array[StringName] = []
+	if sprite.sprite_frames != null:
+		for anim: StringName in IDLE_ANIMS:
+			if sprite.sprite_frames.has_animation(anim):
+				available.append(anim)
+	if available.is_empty():
+		return
+	var choices: Array[StringName] = []
+	for anim in available:
+		if anim != _last_idle:
+			choices.append(anim)
+	if choices.is_empty():
+		choices = available
+	idle_anim = choices[_sfx_rng.randi_range(0, choices.size() - 1)]
+	_last_idle = idle_anim
 
 
 ## Start a jump. Returns false when already airborne or out of bounds.
@@ -534,7 +563,7 @@ func _update_animation() -> void:
 	# Held at the start line: standing still reads better than a run cycle
 	# playing on the spot while the countdown ticks.
 	if waiting_at_start:
-		_play(&"idle")
+		_play(idle_anim)
 		return
 	if _hurt_time_left > 0.0:
 		_play(&"hurt")
@@ -565,23 +594,23 @@ func _play(anim: StringName) -> void:
 	var previous := _current_anim
 	_current_anim = anim
 	# GO ends the start-line idle under the "GO!" beat. Cutting straight from a
-	# standing sip to a stride is the one snap the player sees every run, so the
+	# standing pose to a stride is the one snap the player sees every run, so the
 	# pose he was holding is dissolved out over the first running frames.
-	if previous == &"idle" and anim == &"run":
-		_start_run_blend()
+	if anim == &"run" and IDLE_ANIMS.has(previous):
+		_start_run_blend(previous)
 	sprite.play(anim)
 
 
 ## Draw the idle frame Elias was showing on the second sprite and fade it out
 ## over RUN_IN_BLEND_TIME while the run cycle plays underneath, turning the
 ## hand-off at GO into a dissolve instead of a pop.
-func _start_run_blend() -> void:
+func _start_run_blend(outgoing: StringName) -> void:
 	if blend_sprite == null or sprite.sprite_frames == null:
 		return
 	if _blend_tween != null and _blend_tween.is_valid():
 		_blend_tween.kill()
 	blend_sprite.sprite_frames = sprite.sprite_frames
-	blend_sprite.play(&"idle")
+	blend_sprite.play(outgoing)
 	blend_sprite.pause()
 	blend_sprite.frame = maxi(sprite.frame, 0)
 	blend_sprite.flip_h = sprite.flip_h

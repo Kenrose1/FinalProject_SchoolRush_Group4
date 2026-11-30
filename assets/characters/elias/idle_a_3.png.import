@@ -2,16 +2,16 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://014uwe2b40kv"
-path="res://.godot/imported/elias_idle_sheet.webp-3b37c3a67cd55ccfd4008e61f26ca83d.ctex"
+uid="uid://dyxrqye5w415n"
+path="res://.godot/imported/idle_a_3.png-fa5fbdb423a48aa7fee8a9a9d2994fc3.ctex"
 metadata={
 "vram_texture": false
 }
 
 [deps]
 
-source_file="res://tools/sources/elias_idle_sheet.webp"
-dest_files=["res://.godot/imported/elias_idle_sheet.webp-3b37c3a67cd55ccfd4008e61f26ca83d.ctex"]
+source_file="res://assets/characters/elias/idle_a_3.png"
+dest_files=["res://.godot/imported/idle_a_3.png-fa5fbdb423a48aa7fee8a9a9d2994fc3.ctex"]
 
 [params]
 

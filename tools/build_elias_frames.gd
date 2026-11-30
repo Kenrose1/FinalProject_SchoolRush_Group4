@@ -14,7 +14,7 @@ const TARGET := "res://assets/characters/elias/elias_frames.tres"
 const FRAME_PATH := "res://assets/characters/elias/%s_%d.png"
 
 const ANIMATIONS := {
-	"idle": {"frames": 8, "fps": 6.0, "loop": true},
+	"idle_a": {"frames": 8, "fps": 6.0, "loop": true},
 	"run": {"frames": 12, "fps": GameConfig.RUN_ANIM_FPS, "loop": true},
 	"jump": {"frames": 3, "fps": 10.0, "loop": false},
 	"slide": {"frames": 5, "fps": 9.0, "loop": true},

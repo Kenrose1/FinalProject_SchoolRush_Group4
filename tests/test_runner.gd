@@ -749,13 +749,13 @@ func _test_player() -> void:
 		)
 		_check_eq(frames.get_animation_names().size(), 6, "six Elias animations exist")
 		_check_eq(frames.get_frame_count("run"), 12, "run animation has 12 frames")
-		_check_eq(frames.get_frame_count("idle"), 8, "idle animation has 8 frames")
-		_check(frames.get_animation_loop("idle"), "idle animation loops")
+		_check_eq(frames.get_frame_count("idle_a"), 8, "the drink idle has 8 frames")
+		_check(frames.get_animation_loop("idle_a"), "the drink idle loops")
 		# The run sheet is re-cut from separate art, so its figure height is held
 		# to the idle figure's: that is the "same size as the other states"
 		# contract, and it is what the canvas height has to make room for.
 		var run_frame := frames.get_frame_texture("run", 0) as Texture2D
-		var idle_frame := frames.get_frame_texture("idle", 0) as Texture2D
+		var idle_frame := frames.get_frame_texture("idle_a", 0) as Texture2D
 		if run_frame != null and idle_frame != null:
 			var run_h := float(run_frame.get_image().get_used_rect().size.y)
 			var idle_h := float(idle_frame.get_image().get_used_rect().size.y)
@@ -4198,10 +4198,10 @@ func _test_countdown() -> void:
 		"the player is frozen during the countdown")
 	_check(not player.is_processing_unhandled_input(),
 		"player input is locked during the countdown")
-	_check_eq(player.sprite.animation, &"idle",
+	_check(Player.IDLE_ANIMS.has(player.sprite.animation),
 		"Elias idles at the start line, not running on the spot")
 	_check(player.sprite.is_playing(), "the idle loop is running")
-	_check_eq(player._current_anim, &"idle",
+	_check_eq(player._current_anim, player.idle_anim,
 		"the animation state knows it is idling")
 	_check(world.pause_menu._can_pause(),
 		"the pause button still works during the countdown")
@@ -4259,7 +4259,7 @@ func _test_countdown() -> void:
 		world._physics_process(0.05)
 	_check_eq(countdown.beat, 2, "the beat drops to 2")
 	_check_eq(countdown.beat_label.text, "2", "the overlay shows 2")
-	_check_eq(player.sprite.animation, &"idle",
+	_check_eq(player.sprite.animation, player.idle_anim,
 		"the idle holds through the ticks")
 	_check_near(countdown.tick_sfx.pitch_scale,
 		GameConfig.COUNTDOWN_TICK_PITCH_STEP, 0.001, "the tick climbs a rung")
@@ -4297,7 +4297,7 @@ func _test_countdown() -> void:
 	_check_eq(player._current_anim, &"run", "the animation state follows GO")
 	_check(player.blend_sprite.visible,
 		"GO dissolves the start-line pose into the run cycle")
-	_check_eq(player.blend_sprite.animation, &"idle",
+	_check_eq(player.blend_sprite.animation, player.idle_anim,
 		"the dissolving pose is the idle frame he was holding")
 	_check_near(countdown.last_cue_offset, countdown.GO_CUE_OFFSET, 0.001,
 		"GO seeks the spoken GO hit")
@@ -5607,7 +5607,11 @@ func _test_art_clearance() -> void:
 	# Every standing pose must be tall enough to read as hitting the beam rather
 	# than sailing under it, lean included. Hurt is left out on purpose: it is a
 	# reaction pose played while the i-frames hold, not a pose he approaches in.
-	for anim in [&"run", &"idle"]:
+	var standing_anims: Array[StringName] = [&"run"]
+	standing_anims.append_array(Player.IDLE_ANIMS)
+	for anim in standing_anims:
+		if not frames.has_animation(anim):
+			continue
 		var shortest := INF
 		for i in frames.get_frame_count(anim):
 			shortest = minf(shortest, _frame_top_above_feet(

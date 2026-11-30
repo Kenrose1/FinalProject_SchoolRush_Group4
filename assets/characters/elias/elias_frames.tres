@@ -14,14 +14,14 @@
 [ext_resource type="Texture2D" path="res://assets/characters/elias/hurt_3.png" id="12_8kh18"]
 [ext_resource type="Texture2D" path="res://assets/characters/elias/hurt_4.png" id="13_lp264"]
 [ext_resource type="Texture2D" path="res://assets/characters/elias/hurt_5.png" id="14_t4t1o"]
-[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_0.png" id="15_qa5ia"]
-[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_1.png" id="16_uxrj6"]
-[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_2.png" id="17_2t7yb"]
-[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_3.png" id="18_s73b1"]
-[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_4.png" id="19_sxcw8"]
-[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_5.png" id="20_0cnyt"]
-[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_6.png" id="21_c6mfa"]
-[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_7.png" id="22_8mdh4"]
+[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_a_0.png" id="15_qa5ia"]
+[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_a_1.png" id="16_uxrj6"]
+[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_a_2.png" id="17_2t7yb"]
+[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_a_3.png" id="18_s73b1"]
+[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_a_4.png" id="19_sxcw8"]
+[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_a_5.png" id="20_0cnyt"]
+[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_a_6.png" id="21_c6mfa"]
+[ext_resource type="Texture2D" path="res://assets/characters/elias/idle_a_7.png" id="22_8mdh4"]
 [ext_resource type="Texture2D" path="res://assets/characters/elias/jump_0.png" id="23_fy57n"]
 [ext_resource type="Texture2D" path="res://assets/characters/elias/jump_1.png" id="24_r6bmt"]
 [ext_resource type="Texture2D" path="res://assets/characters/elias/jump_2.png" id="25_yldgu"]
@@ -123,7 +123,7 @@ animations = [{
 "texture": ExtResource("22_8mdh4")
 }],
 "loop": 1,
-"name": &"idle",
+"name": &"idle_a",
 "speed": 6.0
 }, {
 "frames": [{

@@ -52,7 +52,7 @@ animation = &"run"
 [node name="Blend" type="AnimatedSprite2D" parent="."]
 visible = false
 sprite_frames = ExtResource("2_frames")
-animation = &"idle"
+animation = &"idle_a"
 
 [node name="HitBurst" type="Sprite2D" parent="."]
 visible = false
