@@ -19,10 +19,18 @@ signal item_collected(kind: int)
 signal died
 signal caught
 
+## The start-line idles. Each run picks one of them, so a retry never waits the
+## same way twice; a variant whose sheet has not been cut yet is skipped.
+const IDLE_ANIMS := [&"idle_a", &"idle_b", &"idle_c"]
+
 ## Current lane tier (GameConfig.LANE_TOP / MIDDLE / BOTTOM).
 var lane: int = GameConfig.PLAYER_START_LANE
 ## Interpolated baseline Y of the current lane (the feet position).
 var lane_y: float = 0.0
+## Which start-line idle this run uses (see _pick_idle).
+var idle_anim: StringName = IDLE_ANIMS[0]
+## The idle the last run used, so a retry picks a different one.
+static var _last_idle: StringName = &""
 ## Height above the lane baseline while airborne, in pixels.
 var air_height: float = 0.0
 ## Vertical speed while airborne (positive = rising).
@@ -34,6 +42,10 @@ var slide_time_left: float = 0.0
 var health: int = GameConfig.MAX_HEARTS
 ## Effective heart cap: MAX_HEARTS plus the bought Heart upgrades.
 var max_health: int = GameConfig.MAX_HEARTS
+## Run-cycle cadence relative to the speed the sheet is timed for. RunWorld
+## pushes the live ground speed every frame (see set_run_speed_scale) so the
+## feet keep up with the road instead of skating through ramps and dips.
+var run_speed_scale: float = 1.0
 ## Per-run shield charges (bought in the shop). A charge absorbs one hazard
 ## hit with no heart loss and no combo break.
 var shield_charges: int = 0
@@ -43,8 +55,13 @@ var invulnerable_time_left: float = 0.0
 var hurt_play_count: int = 0
 ## Test counter: how many times the car-death animation actually fired.
 var death_play_count: int = 0
-## Once a fatal car hit plays the knockdown, nothing may swap it back to hurt.
+## Once a fatal car hit or dog bite plays the death sheet, nothing may swap it
+## back to hurt.
 var _death_played: bool = false
+## Hazard kind of the last hit that actually cost a heart (-1 when the damage
+## came from a plain call). RunWorld reads it to tell a fatal car/dog hit from
+## an ordinary last heart.
+var last_damage_kind: int = -1
 ## Counted for the test suite; pitch is re-rolled per launch (see below).
 var jump_play_count: int = 0
 ## Test counters: how many times each pickup sound actually fired. A coin
@@ -57,13 +74,30 @@ var item_play_count: int = 0
 ## hold the trigger conditions (e.g. shield absorbs must not flash).
 var dust_burst_count: int = 0
 var hit_burst_count: int = 0
-## Set by RunWorld each frame from the pursuer. While true, a hazard hit is an
-## instant loss (hearts and i-frames are ignored).
-var pursuer_active: bool = false
+## Seconds of cyan flash left after a shield absorbed a hit. Presentation only.
+var shield_flash_time: float = 0.0
 
 ## Pitch spread for the jump sound: each launch re-rolls playback pitch in
 ## 1.0 ± this value, so consecutive jumps never sound identical.
 const JUMP_PITCH_VARIATION := 0.05
+
+## How long the cyan "blocked" tint lasts after a shield charge absorbs a hit.
+const SHIELD_FLASH_TIME := 0.25
+
+## Seconds the start-line pose is dissolved out over the running one when GO
+## starts the run. Long enough to soften the cut between a standing sip and a
+## stride, short enough that the two figures never read as a double image.
+const RUN_IN_BLEND_TIME := 0.12
+
+## Touch: a drag shorter than this counts as a tap (jump). Anything longer is a
+## swipe, resolved on the dominant axis.
+const TOUCH_SWIPE_MIN := 48.0
+
+## Where the current touch started (design-space pixels).
+var _touch_start: Vector2 = Vector2.ZERO
+var _touch_started: bool = false
+## Test counter: touch gestures that turned into a gameplay action.
+var touch_action_count: int = 0
 
 ## Ground dust is presentation only, but takeoff should read lighter than a
 ## landing, so each beat sets its own particle count and launch speed.
@@ -94,6 +128,7 @@ var waiting_at_start: bool = false:
 var _sfx_rng := RandomNumberGenerator.new()
 
 @onready var sprite: AnimatedSprite2D = $Sprite
+@onready var blend_sprite: AnimatedSprite2D = $Blend
 @onready var hitbox: Area2D = $Hitbox
 @onready var hitbox_shape: CollisionShape2D = $Hitbox/Shape
 @onready var land_dust: CPUParticles2D = $LandDust
@@ -105,11 +140,15 @@ var _sfx_rng := RandomNumberGenerator.new()
 
 ## Per-instance copy so sliding cannot resize shapes shared between players.
 var _box: RectangleShape2D
+## The dissolve running between the outgoing pose and the animation replacing
+## it (see _start_run_blend).
+var _blend_tween: Tween
 
 
 func _ready() -> void:
 	lane_y = GameConfig.lane_y(lane)
 	_sfx_rng.randomize()
+	_pick_idle()
 	# Shop upgrades: bigger heart pool and starting shield charges.
 	max_health = GameConfig.shop_max_hearts(GameState.shop_level(GameConfig.ShopUpgrade.HEARTS))
 	health = max_health
@@ -141,6 +180,10 @@ func _physics_process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		_handle_touch(event as InputEventScreenTouch)
+		get_viewport().set_input_as_handled()
+		return
 	if event.is_action_pressed("lane_up"):
 		move_lane(-1)
 		get_viewport().set_input_as_handled()
@@ -155,6 +198,35 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 
+# --- Touch -------------------------------------------------------------------
+
+## Tap to jump, swipe up/down to change lane, swipe left to slide. A right swipe
+## does nothing (there is nothing to run into on that side), which keeps a
+## stray horizontal drag from firing an action by accident.
+func _handle_touch(event: InputEventScreenTouch) -> void:
+	if event.pressed:
+		_touch_start = event.position
+		_touch_started = true
+		return
+	if not _touch_started:
+		return
+	_touch_started = false
+	var delta := event.position - _touch_start
+	if delta.length() < TOUCH_SWIPE_MIN:
+		if jump():
+			touch_action_count += 1
+		return
+	if absf(delta.x) > absf(delta.y):
+		if delta.x < 0.0 and slide():
+			touch_action_count += 1
+		return
+	if delta.y < 0.0:
+		if move_lane(-1):
+			touch_action_count += 1
+	elif move_lane(1):
+		touch_action_count += 1
+
+
 # --- Public actions ----------------------------------------------------------
 
 ## Step one lane up (-1) or down (+1). Returns false at the outer lanes.
@@ -166,6 +238,36 @@ func move_lane(direction: int) -> bool:
 	lane_changed.emit(lane)
 	_resolve_overlaps()
 	return true
+
+
+## Retime the run cycle to the live ground speed: 1.0 is the authored cadence,
+## 0.75 is a fully dipped momentum frame, 1.4 is the clamp. Cheap enough to
+## call every physics frame; a steady speed never disturbs the playback.
+func set_run_speed_scale(scale: float) -> void:
+	run_speed_scale = clampf(scale,
+		GameConfig.RUN_ANIM_SPEED_SCALE_MIN, GameConfig.RUN_ANIM_SPEED_SCALE_MAX)
+	if _current_anim == &"run" and is_instance_valid(sprite):
+		sprite.speed_scale = run_speed_scale
+
+
+## Pick this run's start-line idle from the variants the frames resource has,
+## skipping the one the last run used unless it is the only one left.
+func _pick_idle() -> void:
+	var available: Array[StringName] = []
+	if sprite.sprite_frames != null:
+		for anim: StringName in IDLE_ANIMS:
+			if sprite.sprite_frames.has_animation(anim):
+				available.append(anim)
+	if available.is_empty():
+		return
+	var choices: Array[StringName] = []
+	for anim in available:
+		if anim != _last_idle:
+			choices.append(anim)
+	if choices.is_empty():
+		choices = available
+	idle_anim = choices[_sfx_rng.randi_range(0, choices.size() - 1)]
+	_last_idle = idle_anim
 
 
 ## Start a jump. Returns false when already airborne or out of bounds.
@@ -209,10 +311,12 @@ func take_damage(amount: int = 1, source_kind: int = -1) -> bool:
 	if shield_charges > 0:
 		shield_charges = maxi(shield_charges - 1, 0)
 		invulnerable_time_left = GameConfig.I_FRAME_TIME
+		shield_flash_time = SHIELD_FLASH_TIME
 		shield_changed.emit(shield_charges, shield_max)
 		shield_used.emit(shield_charges)
 		return false
 	health = maxi(health - amount, 0)
+	last_damage_kind = source_kind
 	invulnerable_time_left = GameConfig.I_FRAME_TIME
 	_hurt_time_left = GameConfig.HURT_ANIM_TIME
 	_play_hurt_sound()
@@ -220,22 +324,36 @@ func take_damage(amount: int = 1, source_kind: int = -1) -> bool:
 	damaged.emit(health)
 	health_changed.emit(health, max_health)
 	if health == 0:
-		if source_kind == GameConfig.HazardKind.CAR:
+		if GameConfig.hazard_uses_death_anim(source_kind):
 			_play_death()
 		died.emit()
 	return true
 
 
-## Hurt sound fires only when a heart is actually lost - shield absorbs and
-## i-frame-blocked hits stay silent. Counted for the test suite.
-## Car impacts swap the generic hurt pose for the dedicated knockdown sheet.
-## Counted so the suite can prove it only fires for a fatal car hit.
+## True when the hit that just landed took the last heart and belongs to a
+## death-sheet kind (car or dog). RunWorld uses it to keep the tanod from
+## turning that ending into an arrest.
+func died_by_death_anim() -> bool:
+	return health <= 0 and GameConfig.hazard_uses_death_anim(last_damage_kind)
+
+
+## True while the dedicated death sheet is on screen (a fatal car hit or bite).
+## RunWorld holds the results card back for this so the animation can play.
+func death_anim_playing() -> bool:
+	return _death_played
+
+
+## A fatal car hit or dog bite swaps the generic hurt pose for the dedicated
+## death sheet (see GameConfig.HAZARD_DATA's death_anim). Counted so the suite
+## can prove it fires only for those endings.
 func _play_death() -> void:
 	death_play_count += 1
 	_death_played = true
 	_play(&"death")
 
 
+## Hurt sound fires only when a heart is actually lost - shield absorbs and
+## i-frame-blocked hits stay silent. Counted for the test suite.
 func _play_hurt_sound() -> void:
 	hurt_play_count += 1
 	hurt_sfx.play()
@@ -295,8 +413,10 @@ func reset_health() -> void:
 	health = max_health
 	shield_charges = shield_max
 	invulnerable_time_left = 0.0
+	shield_flash_time = 0.0
 	_hurt_time_left = 0.0
 	_death_played = false
+	last_damage_kind = -1
 	health_changed.emit(health, max_health)
 	shield_changed.emit(shield_charges, shield_max)
 
@@ -338,6 +458,8 @@ func _update_slide(delta: float) -> void:
 func _update_invulnerability(delta: float) -> void:
 	if invulnerable_time_left > 0.0:
 		invulnerable_time_left = maxf(invulnerable_time_left - delta, 0.0)
+	if shield_flash_time > 0.0:
+		shield_flash_time = maxf(shield_flash_time - delta, 0.0)
 
 
 func _end_slide() -> void:
@@ -362,11 +484,11 @@ func _on_hitbox_area_entered(area: Area2D) -> void:
 func _hit_hazard(hazard: Hazard) -> void:
 	if hazard.lane != lane:
 		return
-	if pursuer_active:
-		# Instant loss while chased: no heart loss, no i-frame check.
-		caught.emit()
-		died.emit()
-		return
+
+	# A hit always costs a heart. While the tanod is chasing, RunWorld also
+	# knocks him closer (see Pursuer.knock_closer); that visible knock is what
+	# turns a second mistake into the catch, replacing the old silent
+	# instant-loss rule.
 	take_damage(1, hazard.kind)
 
 
@@ -413,14 +535,26 @@ func _apply_pose() -> void:
 	var sprite_scale := Vector2(GameConfig.PLAYER_SCALE, GameConfig.PLAYER_SCALE)
 	sprite.scale = sprite_scale
 	sprite.position = Vector2(0.0, -GameConfig.PLAYER_SPRITE_HEIGHT * sprite_scale.y * 0.5)
-	sprite.rotation = deg_to_rad(_lean)
+	# A crouched slide drags along the road instead of banking: the lean is
+	# decorative, and 6 degrees of it swings the crouch's top corner into the
+	# barricade beam (see the art clearance test - the crouch tops out just
+	# under the 104 px beam, so there is no room for a lean at all).
+	sprite.rotation = deg_to_rad(0.0 if is_sliding else _lean)
 
-	# Blink while invulnerable so the i-frame window is readable.
+	# The dying pose rides the same transform as the live one while it fades.
+	if blend_sprite.visible:
+		_copy_sprite_pose()
+
+	# Blink while invulnerable so the i-frame window is readable. A shield
+	# absorb tints him cyan for a beat, so the block reads as a block.
+	var alpha := 1.0
 	if invulnerable_time_left > 0.0:
 		var phase := fmod(invulnerable_time_left * GameConfig.I_FRAME_BLINK_HZ, 1.0)
-		sprite.modulate.a = 0.35 if phase < 0.5 else 1.0
+		alpha = 0.35 if phase < 0.5 else 1.0
+	if shield_flash_time > 0.0:
+		sprite.modulate = Color(0.55, 0.95, 1.0, alpha)
 	else:
-		sprite.modulate.a = 1.0
+		sprite.modulate = Color(1.0, 1.0, 1.0, alpha)
 
 
 func _update_animation() -> void:
@@ -429,7 +563,7 @@ func _update_animation() -> void:
 	# Held at the start line: standing still reads better than a run cycle
 	# playing on the spot while the countdown ticks.
 	if waiting_at_start:
-		_play(&"idle")
+		_play(idle_anim)
 		return
 	if _hurt_time_left > 0.0:
 		_play(&"hurt")
@@ -449,13 +583,57 @@ func _update_animation() -> void:
 		_play(&"slide")
 		return
 	_play(&"run")
+	# Re-applied every frame: the zone swap and the victory run-off set their own
+	# exit cadence directly, and this is what brings the cycle back in step.
+	sprite.speed_scale = run_speed_scale
 
 
 func _play(anim: StringName) -> void:
 	if _current_anim == anim:
 		return
+	var previous := _current_anim
 	_current_anim = anim
+	# GO ends the start-line idle under the "GO!" beat. Cutting straight from a
+	# standing pose to a stride is the one snap the player sees every run, so the
+	# pose he was holding is dissolved out over the first running frames.
+	if anim == &"run" and IDLE_ANIMS.has(previous):
+		_start_run_blend(previous)
 	sprite.play(anim)
+
+
+## Draw the idle frame Elias was showing on the second sprite and fade it out
+## over RUN_IN_BLEND_TIME while the run cycle plays underneath, turning the
+## hand-off at GO into a dissolve instead of a pop.
+func _start_run_blend(outgoing: StringName) -> void:
+	if blend_sprite == null or sprite.sprite_frames == null:
+		return
+	if _blend_tween != null and _blend_tween.is_valid():
+		_blend_tween.kill()
+	blend_sprite.sprite_frames = sprite.sprite_frames
+	blend_sprite.play(outgoing)
+	blend_sprite.pause()
+	blend_sprite.frame = maxi(sprite.frame, 0)
+	blend_sprite.flip_h = sprite.flip_h
+	blend_sprite.flip_v = sprite.flip_v
+	blend_sprite.modulate = Color(1.0, 1.0, 1.0, 1.0)
+	blend_sprite.visible = true
+	_copy_sprite_pose()
+	_blend_tween = create_tween()
+	_blend_tween.tween_property(blend_sprite, "modulate:a", 0.0, RUN_IN_BLEND_TIME)
+	_blend_tween.tween_callback(_end_run_blend)
+
+
+func _end_run_blend() -> void:
+	blend_sprite.visible = false
+
+
+## Keep the fading pose on the live sprite's transform: the lane lean and the
+## slide scale both move under it.
+func _copy_sprite_pose() -> void:
+	blend_sprite.position = sprite.position
+	blend_sprite.scale = sprite.scale
+	blend_sprite.rotation = sprite.rotation
+	blend_sprite.offset = sprite.offset
 
 
 ## Ground shadow that shrinks and fades as Elias rises.

@@ -13,60 +13,43 @@ extends Node2D
 
 signal zone_changed(zone: GameConfig.Zone)
 
-const SKY_COLOR := Color("#6fb7e8")
-const SUN_COLOR := Color("#fff3b0")
-const SUN_GLOW := Color(1.0, 0.95, 0.69, 0.18)
-const SKYLINE_FAR := Color("#4a6d8c")
-const SKYLINE_NEAR := Color("#3a5570")
-const GROUND_BASE := Color("#232a36")
-const LANE_COLORS: Array[Color] = [Color("#3c4757"), Color("#46536b"), Color("#4f5f7d")]
-const LANE_EDGE := Color("#fff6e0")
-const GROUND_TICK := Color(1.0, 1.0, 1.0, 0.85)
+const ScrollingBackdrop := preload("res://scripts/world/scrolling_backdrop.gd")
 
-const SKY_TEXTURE := "res://assets/backgrounds/sky.png"
-const STREET_TEXTURE := "res://assets/backgrounds/Designer (1).png"
-const SKY_PARALLAX := 0.09
-const HOUSES_PARALLAX := 1.0
-const STREET_ROAD_PARALLAX := 1.0
-## Y in Designer pixels (1024 tall) where houses end and the road begins.
-const STREET_HOUSES_END_Y := 630.0
+const SHIELD_BLOCK_SFX := preload("res://assets/sounds/tier_up.wav")
+const SHIELD_BLOCK_DB := -8.0
+const SHIELD_BLOCK_PITCH := 1.45
 
-const HOME_TEXTURE := "res://assets/backgrounds/house.png"
+const SKY_PARALLAX := ScrollingBackdrop.SKY_PARALLAX
 ## Seen through the window glass and door panes of house.png. Drawn behind the
 ## wall and drifts slowly, exactly like the street sky.
-const HOME_SKY_TEXTURE := "res://assets/backgrounds/house_skybabackground.jpg"
+const HOME_SKY_TEXTURE := ScrollingBackdrop.HOME_SKY_TEXTURE
 const HOME_SKY_PARALLAX := SKY_PARALLAX
 ## Drawn behind the interior first. house.png has a slightly transparent alpha
 ## channel (~94%) and see-through window glass, so the panes reveal the sky
 ## while the base keeps the viewport clear colour out of the art.
-const HOME_BASE := Color("#3a2216")
+const HOME_BASE := ScrollingBackdrop.HOME_BASE
 ## Wall and floor both ride the world speed so the room scrolls in lockstep
 ## with the lanes and the hazards.
-const HOME_WALL_PARALLAX := 1.0
-const HOME_FLOOR_PARALLAX := 1.0
+const HOME_WALL_PARALLAX := ScrollingBackdrop.FLOOR_PARALLAX
+const HOME_FLOOR_PARALLAX := ScrollingBackdrop.FLOOR_PARALLAX
 
 ## The hallway interior. Its window band is the only see-through part, so the
 ## campus exterior shows through the glass exactly like the home window sky.
-const SCHOOL_TEXTURE := "res://assets/backgrounds/Schoolhallway.png"
-const SCHOOL_BACKGROUND_TEXTURE := "res://assets/backgrounds/SchoolBackground.png"
+const SCHOOL_TEXTURE := ScrollingBackdrop.SCHOOL_TEXTURE
+const SCHOOL_BACKGROUND_TEXTURE := ScrollingBackdrop.SCHOOL_BACKGROUND_TEXTURE
 const SCHOOL_BACKGROUND_PARALLAX := SKY_PARALLAX
 ## Drawn behind the hall first. The hallway art is opaque below the windows, so
 ## this only backs the viewport clear colour out of the glass.
-const SCHOOL_BASE := Color("#251a29")
+const SCHOOL_BASE := ScrollingBackdrop.SCHOOL_BASE
 ## Wall and floor both ride the world speed so the hall scrolls in lockstep
 ## with the lanes and the hazards.
-const SCHOOL_WALL_PARALLAX := 1.0
-const SCHOOL_FLOOR_PARALLAX := 1.0
+const SCHOOL_WALL_PARALLAX := ScrollingBackdrop.FLOOR_PARALLAX
+const SCHOOL_FLOOR_PARALLAX := ScrollingBackdrop.FLOOR_PARALLAX
 ## Y in Schoolhallway pixels (1024 tall) where the wall ends and the wood floor
 ## begins. Sits just under the horizon, so the wall band maps almost 1:1.
-const SCHOOL_FLOOR_SPLIT_Y := 576.0
+const SCHOOL_FLOOR_SPLIT_Y := ScrollingBackdrop.SCHOOL_FLOOR_SPLIT_Y
 
-var _sky_texture: Texture2D
-var _street_texture: Texture2D
-var _home_texture: Texture2D
-var _home_sky_texture: Texture2D
-var _school_texture: Texture2D
-var _school_background_texture: Texture2D
+@onready var _backdrop: ScrollingBackdrop = $ScrollingBackdrop
 
 @onready var player: Player = $Player
 @onready var pursuer: Pursuer = $Pursuer
@@ -81,6 +64,9 @@ var _school_background_texture: Texture2D
 @onready var tier_sfx: AudioStreamPlayer = $TierSfx
 @onready var fail_sting: AudioStreamPlayer = $FailStingSfx
 @onready var fail_music: AudioStreamPlayer = $FailMusicSfx
+## Shield block clink. Built in code so the scene does not need another node;
+## it reuses the short bright riser, pitched up to read as a metal block.
+var shield_sfx: AudioStreamPlayer
 @onready var countdown: CountdownOverlay = $Hud/HudRoot/Countdown
 @onready var hud: HeartsHud = $Hud/HudRoot/Hearts
 @onready var score_hud: ScoreHud = $Hud/HudRoot/Score
@@ -105,6 +91,9 @@ var momentum_time_left: float = 0.0
 var momentum_recover_time_left: float = 0.0
 ## True once the chase-ending lunge has started (caught or hazard-hit mid-chase).
 var _caught: bool = false
+## Seconds left before the held-back results card is revealed after a fatal
+## bite or car hit, so the death sheet plays out first (see _on_player_died).
+var death_hold_time_left: float = 0.0
 ## True once the failure cue has been queued, so a double game-over call (the
 ## lunge fallback plus the arrest callback) cannot restart the sting or bed.
 var _fail_cue_started: bool = false
@@ -167,6 +156,8 @@ var dog_bark_run_play_count: int = 0
 var tier_up_play_count: int = 0
 ## Test counter: the failure cue is queued exactly once per run.
 var fail_cue_play_count: int = 0
+## Test counter: shield charges actually absorbed a hit and clinked.
+var shield_break_play_count: int = 0
 ## Per-bark jitter source, so three barks in one encounter never sound like
 ## the same sample three times.
 var _bark_rng := RandomNumberGenerator.new()
@@ -180,15 +171,10 @@ func _ready() -> void:
 	street_zone_length = GameConfig.zone_street_length(street_zone_seconds)
 	current_zone = GameConfig.zone_for_distance(
 		distance, home_zone_length, street_zone_length, GameConfig.RunMode.CAMPAIGN)
-	# Editor preview: load art + draw once, skip runtime wiring.
+	_backdrop.set_zone(current_zone)
+	_backdrop.set_distance(distance)
+	# The editor previews the scenery without wiring gameplay.
 	if Engine.is_editor_hint():
-		_sky_texture = load(SKY_TEXTURE) as Texture2D
-		_street_texture = load(STREET_TEXTURE) as Texture2D
-		_home_texture = load(HOME_TEXTURE) as Texture2D
-		_home_sky_texture = load(HOME_SKY_TEXTURE) as Texture2D
-		_school_texture = load(SCHOOL_TEXTURE) as Texture2D
-		_school_background_texture = load(SCHOOL_BACKGROUND_TEXTURE) as Texture2D
-		queue_redraw()
 		return
 	set_run_mode(GameState.mode)
 	_debug_label.visible = GameState.debug_overlay
@@ -202,8 +188,17 @@ func _ready() -> void:
 	player.caught.connect(_on_player_caught)
 	player.item_collected.connect(_on_item_collected)
 	player.damaged.connect(_on_player_damaged)
-	# Shield pips live on their own panel; pushed on every charge change.
+	# Shield pips live on their own panel; pushed on every charge change. A
+	# spent charge also gets its own clink and HUD flash, so the paid upgrade is
+	# visible the moment it does its job.
 	player.shield_changed.connect(hud.set_shields)
+	player.shield_used.connect(_on_shield_used)
+	shield_sfx = AudioStreamPlayer.new()
+	shield_sfx.name = "ShieldSfx"
+	shield_sfx.stream = SHIELD_BLOCK_SFX
+	shield_sfx.bus = &"SFX"
+	shield_sfx.volume_db = SHIELD_BLOCK_DB
+	add_child(shield_sfx)
 	pursuer.caught.connect(_on_pursuer_caught)
 	pursuer.lunge_finished.connect(_on_lunge_finished)
 	arrest.animation_finished.connect(_on_arrest_finished)
@@ -328,9 +323,9 @@ func _stop_music() -> void:
 	_music_tween.tween_callback(music.stop)
 
 
-## Failure presentation: the sting and the sad bed start together, so the
-## reveal lands on one hit instead of a hand-off. Guarded so the lunge fallback
-## and the arrest callback cannot queue it twice.
+## Failure presentation: the sting and the sad bed start together, so the hit
+## and its reveal land on one cue instead of a hand-off. Guarded so a death
+## beat, the lunge fallback and the arrest callback cannot queue it twice.
 func _play_fail_cue() -> void:
 	if _fail_cue_started:
 		return
@@ -426,6 +421,13 @@ func _base_speed() -> float:
 func _physics_process(delta: float) -> void:
 	if Engine.is_editor_hint():
 		return
+	# A fatal bite or car hit freezes the run, then holds the card for a beat so
+	# the death sheet reads before the overlay covers it. Stepped here (not a
+	# tween) so a paused tree freezes it and the suite can drive it.
+	if death_hold_time_left > 0.0:
+		death_hold_time_left = maxf(death_hold_time_left - delta, 0.0)
+		if death_hold_time_left <= 0.0:
+			_show_game_over(ResultsScreen.Outcome.OUT_OF_HEARTS)
 	if is_counting_down:
 		countdown.advance(delta)
 		# The GO beat unlocks the run inside advance(); returning here keeps the
@@ -463,6 +465,10 @@ func _physics_process(delta: float) -> void:
 	for child in hazards.get_children():
 		if child is Hazard or child is Collectible:
 			child.speed = speed
+	# The run sheet is timed for RUN_SPEED, so hand Elias the live ratio: the
+	# speed ramps, the Speed upgrade and the momentum dip all retime his feet
+	# instead of letting him glide over the road.
+	player.set_run_speed_scale(speed / GameConfig.RUN_ANIM_REFERENCE_SPEED)
 	distance += speed * delta
 	_update_zone()
 	if zone_swap_active:
@@ -475,14 +481,14 @@ func _physics_process(delta: float) -> void:
 			_finish_campaign()
 			return
 		if distance < campaign_finish_distance - GameConfig.CAMPAIGN_SPAWN_CUTOFF_PX:
-			director.tick(delta, speed, distance, current_zone, home_zone_length)
+			director.tick(
+				delta, speed, distance, current_zone, home_zone_length, mode)
 	else:
-		director.tick(delta, speed, distance, current_zone, home_zone_length)
+		director.tick(delta, speed, distance, current_zone, home_zone_length, mode)
 	score_system.add_distance(distance)
 	pursuer.set_world_speed(speed)
+	pursuer.set_base_speed(base)
 	pursuer.track(player.lane_y)
-	player.pursuer_active = pursuer.is_active()
-	queue_redraw()
 	_update_debug()
 
 
@@ -509,6 +515,7 @@ func _update_zone() -> void:
 	var next := GameConfig.zone_for_distance(
 		distance, home_zone_length, street_zone_length, mode)
 	if next == current_zone:
+		_backdrop.set_distance(distance)
 		return
 	var crossing_px := absf(distance - (
 		home_zone_length if next == GameConfig.Zone.STREET
@@ -593,8 +600,9 @@ func _complete_zone_swap(next_zone: int) -> void:
 	pursuer.process_mode = _zone_swap_pursuer_process_mode
 	director.process_mode = Node.PROCESS_MODE_INHERIT
 	hazards.process_mode = Node.PROCESS_MODE_INHERIT
+	_backdrop.set_zone(current_zone)
+	_backdrop.set_distance(distance)
 	zone_changed.emit(current_zone)
-	queue_redraw()
 
 
 ## Free hazards that cannot exist in the freshly entered zone, plus anything
@@ -676,12 +684,38 @@ func _on_player_damaged(_remaining: int) -> void:
 	score_system.reset_combo()
 	momentum_time_left = GameConfig.MOMENTUM_DIP_TIME
 	momentum_recover_time_left = 0.0
-	pursuer.wake()
+	if pursuer.is_active():
+		# A last-heart bite or car hit already ends the run with Elias's death
+		# sheet, so it skips the second-mistake knock: the tanod must not turn
+		# that crash into an arrest and swallow the death animation.
+		if player.died_by_death_anim():
+			return
+		# Already being chased: a second mistake pulls him onto Elias instead
+		# of the old silent instant loss, so the catch is something you see
+		# coming and the arrest animation carries it.
+		pursuer.knock_closer(GameConfig.PURSUER_HIT_CLOSE_PX)
+	else:
+		pursuer.wake()
 
 
+## A shield ate a hit: clink, flash the pip row, keep the run going.
+func _on_shield_used(_charges: int) -> void:
+	shield_break_play_count += 1
+	if shield_sfx != null:
+		shield_sfx.pitch_scale = SHIELD_BLOCK_PITCH
+		shield_sfx.play()
+	if hud != null:
+		hud.flash_shield()
+
+
+## A missed School Item only breaks the pickup chain - it never summons the
+## tanod, so he can never appear for a mistake the player did not make. A miss
+## that lands while the world is mid-transition is ignored outright: Elias is
+## sprinting off a zone boundary there and cannot react to a leftover item.
 func _on_item_missed() -> void:
+	if not is_running or zone_swap_active:
+		return
 	score_system.reset_combo()
-	pursuer.wake()
 
 
 func _on_player_caught() -> void:
@@ -724,6 +758,15 @@ func _on_player_died() -> void:
 	if _caught:
 		return  # The lunge flow shows the CAUGHT! overlay.
 	_freeze_world()
+	# A crash or bite runs Elias's death sheet: hold the card for a beat so the
+	# animation plays out on screen instead of landing under the overlay.
+	if player.death_anim_playing():
+		death_hold_time_left = GameConfig.DEATH_HOLD_TIME
+		# The sting leads the beat instead of trailing it, so the hold reads as
+		# the hit landing rather than 0.8 s of silence. The reveal's own
+		# _play_fail_cue call is a no-op after this.
+		_play_fail_cue()
+		return
 	_show_game_over(ResultsScreen.Outcome.OUT_OF_HEARTS)
 
 
@@ -733,6 +776,8 @@ func _freeze_world() -> void:
 	# A failure landing on the same frame as the finish line cancels the victory
 	# lap, so the results card that follows cannot be overwritten by a win.
 	run_off_active = false
+	# A catch during the death beat wins: clear the pending card reveal.
+	death_hold_time_left = 0.0
 	_stop_music()
 	countdown.dismiss()
 	hazards.process_mode = Node.PROCESS_MODE_DISABLED
@@ -840,7 +885,7 @@ func _update_debug() -> void:
 		player.air_height,
 		"yes" if player.is_sliding else "no",
 		player.health,
-		GameConfig.MAX_HEARTS,
+		player.max_health,
 		player.invulnerable_time_left,
 		score_system.score,
 		GameConfig.combo_multiplier(score_system.chain),
@@ -857,185 +902,3 @@ func _finish_debug_text() -> String:
 	if mode != GameConfig.RunMode.CAMPAIGN:
 		return "--"
 	return "IN %.1f m" % maxf((campaign_finish_distance - distance) / 100.0, 0.0)
-
-
-# --- Zone rendering ----------------------------------------------------------
-
-func _draw() -> void:
-	var view := GameConfig.DESIGN_SIZE
-	if current_zone == GameConfig.Zone.HOME:
-		_draw_home(view)
-	elif current_zone == GameConfig.Zone.STREET:
-		_draw_street(view)
-	else:
-		_draw_school(view)
-	_draw_lane_paint(view)
-
-
-## Home: the interior split at the floor line. Both slices ride the world
-## speed. A sunset neighbourhood sits behind the wall and drifts at the street
-## sky's parallax, so the window glass (the only see-through part of house.png)
-## reveals a moving street scene. The floor band stays backed by HOME_BASE, so
-## the wood and the lane paint keep their exact colours.
-func _draw_home(view: Vector2) -> void:
-	var horizon := GameConfig.lane_y(0) - GameConfig.LANE_HALF_HEIGHT
-	draw_rect(Rect2(Vector2.ZERO, view), HOME_BASE)
-
-	if _home_texture == null:
-		_home_texture = load(HOME_TEXTURE) as Texture2D
-	if _home_texture == null:
-		draw_rect(Rect2(0.0, horizon, view.x, view.y - horizon), GROUND_BASE)
-		return
-
-	if _home_sky_texture == null:
-		_home_sky_texture = load(HOME_SKY_TEXTURE) as Texture2D
-	if _home_sky_texture != null:
-		_draw_loops(
-			_home_sky_texture,
-			Rect2(Vector2.ZERO, Vector2(view.x, horizon)),
-			HOME_SKY_PARALLAX,
-		)
-
-	var src := _home_texture.get_size()
-	var split := clampf(GameConfig.HOUSE_FLOOR_SPLIT_RATIO * src.y, 0.0, src.y)
-	var wall_src := Rect2(Vector2.ZERO, Vector2(src.x, split))
-	var floor_src := Rect2(Vector2(0.0, split), Vector2(src.x, src.y - split))
-	_draw_loops(_home_texture, Rect2(Vector2.ZERO, Vector2(view.x, horizon)), HOME_WALL_PARALLAX, wall_src)
-	_draw_loops(_home_texture, Rect2(Vector2(0.0, horizon), Vector2(view.x, view.y - horizon)), HOME_FLOOR_PARALLAX, floor_src)
-
-
-## Street: sunset sky, then the designer houses and road split at the curb.
-func _draw_street(view: Vector2) -> void:
-	var horizon := GameConfig.lane_y(0) - GameConfig.LANE_HALF_HEIGHT
-
-	if _sky_texture == null:
-		_sky_texture = load(SKY_TEXTURE) as Texture2D
-	if _street_texture == null:
-		_street_texture = load(STREET_TEXTURE) as Texture2D
-
-	if _sky_texture != null:
-		_draw_loops(_sky_texture, Rect2(Vector2.ZERO, view), SKY_PARALLAX)
-	else:
-		draw_rect(Rect2(Vector2.ZERO, view), SKY_COLOR)
-		_draw_sun()
-
-	if _street_texture != null:
-		var src := _street_texture.get_size()
-		var houses_src := Rect2(Vector2.ZERO, Vector2(src.x, STREET_HOUSES_END_Y))
-		var road_src := Rect2(
-			Vector2(0.0, STREET_HOUSES_END_Y),
-			Vector2(src.x, src.y - STREET_HOUSES_END_Y),
-		)
-		_draw_loops(_street_texture, Rect2(Vector2.ZERO, Vector2(view.x, horizon)), HOUSES_PARALLAX, houses_src)
-		_draw_loops(_street_texture, Rect2(Vector2(0.0, horizon), Vector2(view.x, view.y - horizon)), STREET_ROAD_PARALLAX, road_src)
-	else:
-		_draw_skyline(0.10, horizon, 210.0, SKYLINE_FAR, 300.0)
-		_draw_skyline(0.22, horizon, 140.0, SKYLINE_NEAR, 190.0)
-		draw_rect(Rect2(0.0, horizon, view.x, view.y - horizon), GROUND_BASE)
-
-
-## School: the hallway split at the wood-floor line. The wall band maps almost
-## 1:1, so the window glass lands on the upper wall. The campus exterior sits
-## behind it and drifts at the street sky's parallax, so the panes reveal a
-## moving yard. The floor band rides world speed with the lanes.
-func _draw_school(view: Vector2) -> void:
-	var horizon := GameConfig.lane_y(0) - GameConfig.LANE_HALF_HEIGHT
-	draw_rect(Rect2(Vector2.ZERO, view), SCHOOL_BASE)
-
-	if _school_background_texture == null:
-		_school_background_texture = load(SCHOOL_BACKGROUND_TEXTURE) as Texture2D
-	if _school_background_texture != null:
-		_draw_loops(
-			_school_background_texture,
-			Rect2(Vector2.ZERO, Vector2(view.x, horizon)),
-			SCHOOL_BACKGROUND_PARALLAX,
-		)
-	else:
-		draw_rect(Rect2(Vector2.ZERO, Vector2(view.x, horizon)), SKY_COLOR)
-
-	if _school_texture == null:
-		_school_texture = load(SCHOOL_TEXTURE) as Texture2D
-	if _school_texture == null:
-		draw_rect(Rect2(0.0, horizon, view.x, view.y - horizon), GROUND_BASE)
-		return
-
-	var src := _school_texture.get_size()
-	var split := clampf(SCHOOL_FLOOR_SPLIT_Y, 0.0, src.y)
-	var wall_src := Rect2(Vector2.ZERO, Vector2(src.x, split))
-	var floor_src := Rect2(Vector2(0.0, split), Vector2(src.x, src.y - split))
-	_draw_loops(_school_texture, Rect2(Vector2.ZERO, Vector2(view.x, horizon)), SCHOOL_WALL_PARALLAX, wall_src)
-	_draw_loops(_school_texture, Rect2(Vector2(0.0, horizon), Vector2(view.x, view.y - horizon)), SCHOOL_FLOOR_PARALLAX, floor_src)
-
-
-## Cream lane edges plus white ticks, shared by every zone.
-func _draw_lane_paint(view: Vector2) -> void:
-	var textured := false
-	if current_zone == GameConfig.Zone.HOME:
-		textured = _home_texture != null
-	elif current_zone == GameConfig.Zone.STREET:
-		textured = _street_texture != null
-	else:
-		textured = _school_texture != null
-	for lane in GameConfig.LANE_COUNT:
-		var y := GameConfig.lane_y(lane)
-		var top := y - GameConfig.LANE_HALF_HEIGHT
-		if textured:
-			draw_rect(Rect2(0.0, top, view.x, GameConfig.LANE_HALF_HEIGHT * 2.0), Color(LANE_COLORS[lane], 0.15))
-			draw_line(Vector2(0.0, top), Vector2(view.x, top), Color(LANE_EDGE, 0.5), 3.0)
-		else:
-			draw_rect(Rect2(0.0, top, view.x, GameConfig.LANE_HALF_HEIGHT * 2.0), LANE_COLORS[lane])
-			draw_line(Vector2(0.0, top), Vector2(view.x, top), Color(LANE_EDGE, 0.9), 3.0)
-		_draw_ticks(y)
-
-
-## Tile the texture horizontally across the destination band, looped at
-## `parallax` (road runs 1.0 so it never slides against hazards).
-func _draw_loops(texture: Texture2D, destination: Rect2, parallax: float, source := Rect2()) -> void:
-	if texture == null:
-		return
-	if source.size.x < 1.0:
-		source = Rect2(Vector2.ZERO, texture.get_size())
-	var offset := fmod(distance * parallax, destination.size.x)
-	var x := -offset
-	while x < GameConfig.DESIGN_WIDTH:
-		draw_texture_rect_region(
-			texture,
-			Rect2(Vector2(x, destination.position.y), destination.size),
-			source,
-			Color(1, 1, 1),
-		)
-		x += destination.size.x
-
-
-func _draw_sun() -> void:
-	var center := Vector2(1560.0, 210.0)
-	draw_circle(center, 150.0, SUN_GLOW)
-	draw_circle(center, 96.0, SUN_COLOR)
-
-
-## Deterministic parallax skyline: rectangles keyed by world index so the
-## silhouette never flickers, no textures required.
-func _draw_skyline(parallax: float, base_y: float, max_height: float,
-		color: Color, spacing: float) -> void:
-	var offset := distance * parallax
-	var first := int(floor(offset / spacing)) - 1
-	var last := first + int(ceil(GameConfig.DESIGN_WIDTH / spacing)) + 2
-	for index in range(first, last):
-		var x := index * spacing - offset
-		var height := max_height * (0.4 + 0.6 * _hash01(index))
-		draw_rect(Rect2(x, base_y - height, spacing - 16.0, height + 2.0), color)
-
-
-## Scrolling ticks along a lane's centre (road paint, thin).
-func _draw_ticks(y: float) -> void:
-	var period := GameConfig.GROUND_TICK_LENGTH + GameConfig.GROUND_TICK_GAP
-	var x := -fmod(distance, period)
-	while x < GameConfig.DESIGN_WIDTH:
-		draw_rect(Rect2(x, y - 2.0, GameConfig.GROUND_TICK_LENGTH, 4.0), GROUND_TICK)
-		x += period
-
-
-## Stable pseudo-random value in [0, 1) for a world index.
-static func _hash01(index: int) -> float:
-	var value := (index * 1103515245 + 12345) & 0x7fffffff
-	return float(value % 1000) / 1000.0

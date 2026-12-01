@@ -1,185 +1,92 @@
 class_name MenuBackdrop
 extends Node2D
-## The main menu's live school-zone diorama.
-##
-## Draws the same hallway wall/floor split, parallax yard, lane bands and road
-## ticks as RunWorld's school zone. The difference is intent: nothing here can
-## hurt Elias or score points, so the strip just scrolls behind the menu at a
-## calmer pace while a few real hazard/coin sprites drift past.
+## The menu's live school hallway, with decorative hazards and coins.
 
-## Menu scroll is slower than a live run so the UI stays readable.
 const SCROLL_FACTOR := 0.6
+const ScrollingBackdrop := preload("res://scripts/world/scrolling_backdrop.gd")
 
-const SCHOOL_TEXTURE := "res://assets/backgrounds/Schoolhallway.png"
-const SCHOOL_BACKGROUND_TEXTURE := "res://assets/backgrounds/SchoolBackground.png"
-const SCHOOL_BACKGROUND_PARALLAX := 0.09
-const SCHOOL_WALL_PARALLAX := 1.0
-const SCHOOL_FLOOR_PARALLAX := 1.0
-const SCHOOL_FLOOR_SPLIT_Y := 576.0
-const SCHOOL_BASE := Color("#251a29")
-
-const LANE_COLORS: Array[Color] = [Color("#3c4757"), Color("#46536b"), Color("#4f5f7d")]
-const LANE_EDGE := Color("#fff6e0")
-const GROUND_TICK := Color(1.0, 1.0, 1.0, 0.85)
-
-## Ambient props reuse the game's real art and spawn spacing.
 const PROP_PERIOD := 2600.0
 const PROP_LEAD_X := 2000.0
 const COIN_PERIOD := 4200.0
 const COIN_LEAD_X := 2300.0
 const COIN_SPACING := 150.0
-## Props fade out before reaching the menu column instead of popping.
 const PROP_FADE_START_X := 680.0
 const PROP_FADE_END_X := 980.0
+const PROP_KINDS: Array[GameConfig.HazardKind] = [
+	GameConfig.HazardKind.MANHOLE,
+	GameConfig.HazardKind.DEBRIS,
+	GameConfig.HazardKind.SIGN,
+]
 
-## Distance travelled by the menu strip, in pixels.
 var distance: float = 0.0
-## Test-visible scroll rate, derived from GameConfig so speed upgrades never
-## change the presentation.
 var scroll_speed: float = GameConfig.RUN_SPEED * SCROLL_FACTOR
-## Test counter: how many ambient prop sets were drawn.
-var prop_draw_count: int = 0
+var _backdrop: ScrollingBackdrop
+var _props: Array[Sprite2D] = []
+var _coins: Array[Sprite2D] = []
+var _prop_art: Array[Texture2D] = []
 
-var _hall_texture: Texture2D
-var _yard_texture: Texture2D
-var _prop_textures: Dictionary = {}
-var _coin_texture: Texture2D
+
+func _ready() -> void:
+	_backdrop = ScrollingBackdrop.new()
+	_backdrop.name = "ScrollingBackdrop"
+	add_child(_backdrop)
+	_backdrop.set_zone(GameConfig.Zone.SCHOOL, true)
+	_backdrop.set_distance(distance)
+	for kind in PROP_KINDS:
+		_prop_art.append(load(String(GameConfig.HAZARD_DATA[kind]["texture"])) as Texture2D)
+	for i in 4:
+		var prop := Sprite2D.new()
+		add_child(prop)
+		_props.append(prop)
+	var coin_texture := load(String(GameConfig.ITEM_DATA[GameConfig.ItemKind.COIN]["texture"])) as Texture2D
+	for i in 3 * GameConfig.COIN_RUN_MIN:
+		var coin := Sprite2D.new()
+		coin.texture = coin_texture
+		coin.scale = Vector2(0.62, 0.62)
+		coin.offset.y = -coin_texture.get_height() * 0.5
+		add_child(coin)
+		_coins.append(coin)
+	_update_ambient_props()
 
 
 func _process(delta: float) -> void:
 	distance += scroll_speed * delta
-	queue_redraw()
+	_backdrop.set_distance(distance)
+	_update_ambient_props()
 
 
-## Draw the school layer stack, then lane paint, then the drifting props.
-func _draw() -> void:
-	var view := GameConfig.DESIGN_SIZE
-	_draw_school(view)
-	_draw_lane_paint(view)
-	_draw_ambient_props()
+## Reuse the decorative sprites while preserving the original world-index pattern.
+func _update_ambient_props() -> void:
+	var first_hazard := floori(distance / PROP_PERIOD) - 1
+	for slot in _props.size():
+		var index := first_hazard + slot
+		var kind_index := posmod(index, PROP_KINDS.size())
+		var texture := _prop_art[kind_index]
+		var prop := _props[slot]
+		if prop.texture != texture:
+			prop.texture = texture
+			var art_scale := float(GameConfig.HAZARD_DATA[PROP_KINDS[kind_index]]["scale"])
+			prop.scale = Vector2(art_scale, art_scale)
+			prop.offset.y = -texture.get_height() * 0.5
+		var x := index * PROP_PERIOD - distance + PROP_LEAD_X
+		var y := GameConfig.lane_y(posmod(index, GameConfig.LANE_COUNT))
+		_place_prop(prop, x, y)
+
+	var first_coin := floori(distance / COIN_PERIOD) - 1
+	for group in 3:
+		var index := first_coin + group
+		var start_x := index * COIN_PERIOD - distance + COIN_LEAD_X
+		var lane := posmod(index + 1, GameConfig.LANE_COUNT)
+		var y := GameConfig.lane_y(lane) - GameConfig.ITEM_HOVER_HEIGHT
+		for coin_index in GameConfig.COIN_RUN_MIN:
+			var coin := _coins[group * GameConfig.COIN_RUN_MIN + coin_index]
+			_place_prop(coin, start_x + coin_index * COIN_SPACING, y)
 
 
-func _draw_school(view: Vector2) -> void:
-	var horizon := GameConfig.lane_y(0) - GameConfig.LANE_HALF_HEIGHT
-	draw_rect(Rect2(Vector2.ZERO, view), SCHOOL_BASE)
-
-	if _yard_texture == null:
-		_yard_texture = load(SCHOOL_BACKGROUND_TEXTURE) as Texture2D
-	if _yard_texture != null:
-		_draw_loops(
-			_yard_texture,
-			Rect2(Vector2.ZERO, Vector2(view.x, horizon)),
-			SCHOOL_BACKGROUND_PARALLAX,
-		)
-
-	if _hall_texture == null:
-		_hall_texture = load(SCHOOL_TEXTURE) as Texture2D
-	if _hall_texture == null:
-		return
-
-	var src := _hall_texture.get_size()
-	var split := clampf(SCHOOL_FLOOR_SPLIT_Y, 0.0, src.y)
-	var wall_src := Rect2(Vector2.ZERO, Vector2(src.x, split))
-	var floor_src := Rect2(Vector2(0.0, split), Vector2(src.x, src.y - split))
-	_draw_loops(_hall_texture, Rect2(Vector2.ZERO, Vector2(view.x, horizon)), SCHOOL_WALL_PARALLAX, wall_src)
-	_draw_loops(_hall_texture, Rect2(Vector2(0.0, horizon), Vector2(view.x, view.y - horizon)), SCHOOL_FLOOR_PARALLAX, floor_src)
-
-
-## Cream lane edges, tinted bands and white ticks, identical to the run scene.
-func _draw_lane_paint(view: Vector2) -> void:
-	for lane in GameConfig.LANE_COUNT:
-		var y := GameConfig.lane_y(lane)
-		var top := y - GameConfig.LANE_HALF_HEIGHT
-		draw_rect(Rect2(0.0, top, view.x, GameConfig.LANE_HALF_HEIGHT * 2.0), Color(LANE_COLORS[lane], 0.18))
-		draw_line(Vector2(0.0, top), Vector2(view.x, top), Color(LANE_EDGE, 0.55), 3.0)
-		_draw_ticks(y)
-
-
-## Tile a texture horizontally across a band, looped at `parallax`.
-func _draw_loops(texture: Texture2D, destination: Rect2, parallax: float, source := Rect2()) -> void:
-	if texture == null:
-		return
-	if source.size.x < 1.0:
-		source = Rect2(Vector2.ZERO, texture.get_size())
-	var offset := fmod(distance * parallax, destination.size.x)
-	var x := -offset
-	while x < GameConfig.DESIGN_WIDTH:
-		draw_texture_rect_region(
-			texture,
-			Rect2(Vector2(x, destination.position.y), destination.size),
-			source,
-			Color.WHITE,
-		)
-		x += destination.size.x
-
-
-func _draw_ticks(y: float) -> void:
-	var period := GameConfig.GROUND_TICK_LENGTH + GameConfig.GROUND_TICK_GAP
-	var x := -fmod(distance, period)
-	while x < GameConfig.DESIGN_WIDTH:
-		draw_rect(Rect2(x, y - 2.0, GameConfig.GROUND_TICK_LENGTH, 4.0), GROUND_TICK)
-		x += period
-
-
-## Real hazard/coin art on real lanes, driven by the same scroll distance.
-## Deterministic indices keep the arrangement stable across frames and runs.
-func _draw_ambient_props() -> void:
-	prop_draw_count += 1
-	var first_hazard := int(floor(distance / PROP_PERIOD)) - 1
-	for i in range(first_hazard, first_hazard + 4):
-		var x := float(i) * PROP_PERIOD - distance + PROP_LEAD_X
-		var alpha := _prop_alpha(x)
-		if alpha <= 0.0:
-			continue
-		var lane := posmod(i, GameConfig.LANE_COUNT)
-		var kind_index := posmod(i, 3)
-		var hazard_kind := int([
-			GameConfig.HazardKind.MANHOLE,
-			GameConfig.HazardKind.DEBRIS,
-			GameConfig.HazardKind.SIGN,
-		][kind_index])
-		_draw_prop(_hazard_texture(hazard_kind), x, GameConfig.lane_y(lane),
-			float(GameConfig.HAZARD_DATA[hazard_kind]["scale"]), alpha)
-
-	var first_coin := int(floor(distance / COIN_PERIOD)) - 1
-	for i in range(first_coin, first_coin + 3):
-		var start_x := float(i) * COIN_PERIOD - distance + COIN_LEAD_X
-		var lane := posmod(i + 1, GameConfig.LANE_COUNT)
-		for c in GameConfig.COIN_RUN_MIN:
-			var x := start_x + float(c) * COIN_SPACING
-			var alpha := _prop_alpha(x)
-			if alpha <= 0.0:
-				continue
-			var y := GameConfig.lane_y(lane) - GameConfig.ITEM_HOVER_HEIGHT
-			_draw_prop(_coin_art(), x, y, 0.62, alpha)
-
-
-func _prop_alpha(x: float) -> float:
-	return clampf((x - PROP_FADE_START_X) / (PROP_FADE_END_X - PROP_FADE_START_X), 0.0, 1.0)
-
-
-## Draw a centre-bottom anchored prop so its feet land on the lane line.
-func _draw_prop(texture: Texture2D, x: float, bottom_y: float, scale: float, alpha: float) -> void:
-	if texture == null:
-		return
-	var size := texture.get_size() * scale
-	draw_texture_rect(
-		texture,
-		Rect2(Vector2(x - size.x * 0.5, bottom_y - size.y), size),
-		false,
-		Color(1.0, 1.0, 1.0, alpha),
-	)
-
-
-func _hazard_texture(kind: int) -> Texture2D:
-	if not _prop_textures.has(kind):
-		var path := String((GameConfig.HAZARD_DATA[kind] as Dictionary)["texture"])
-		_prop_textures[kind] = load(path) as Texture2D
-	return _prop_textures[kind] as Texture2D
-
-
-func _coin_art() -> Texture2D:
-	if _coin_texture == null:
-		var data := GameConfig.ITEM_DATA[GameConfig.ItemKind.COIN] as Dictionary
-		_coin_texture = load(String(data["texture"])) as Texture2D
-	return _coin_texture
+func _place_prop(sprite: Sprite2D, x: float, y: float) -> void:
+	var half_width := sprite.texture.get_width() * sprite.scale.x * 0.5
+	sprite.visible = x > PROP_FADE_START_X and x - half_width < GameConfig.DESIGN_WIDTH
+	if sprite.visible:
+		sprite.position = Vector2(x, y)
+		sprite.modulate.a = clampf(
+			(x - PROP_FADE_START_X) / (PROP_FADE_END_X - PROP_FADE_START_X), 0.0, 1.0)

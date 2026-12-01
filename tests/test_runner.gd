@@ -48,6 +48,9 @@ func _ready() -> void:
 	_section("Player")
 	await _test_player()
 
+	_section("Art clearance")
+	await _test_art_clearance()
+
 	_section("Health")
 	_test_health()
 
@@ -122,6 +125,12 @@ func _ready() -> void:
 
 	_section("Scenes")
 	_test_scenes()
+
+	_section("Row gap guard")
+	await _test_dog_row_gap()
+
+	_section("Endless autoplay bot")
+	await _test_solvability_bot()
 
 	# Hand the player's real save back before exiting.
 	GameState.save_path = _real_save_path
@@ -638,8 +647,22 @@ func _test_input() -> void:
 		_check(InputMap.has_action(action), "action '%s' exists" % action)
 	_check(not InputMap.has_action("dash"), "dash action is not registered (dropped in v1.4)")
 
-	_check_eq(InputMap.action_get_events("lane_up").size(), 2, "lane_up has W and Up")
-	_check_eq(InputMap.action_get_events("lane_down").size(), 2, "lane_down has S and Down")
+	var lane_up_keys := 0
+	var lane_down_keys := 0
+	for event in InputMap.action_get_events("lane_up"):
+		if event is InputEventKey:
+			lane_up_keys += 1
+	for event in InputMap.action_get_events("lane_down"):
+		if event is InputEventKey:
+			lane_down_keys += 1
+	_check_eq(lane_up_keys, 2, "lane_up has W and Up")
+	_check_eq(lane_down_keys, 2, "lane_down has S and Down")
+
+	# Gamepad bindings are added at runtime by the InputSetup autoload, on top of
+	# the keyboard map, so the controller can drive the run and not just menus.
+	_check(InputSetup.gamepad_bindings_added > 0, "pad bindings are registered at runtime")
+	for action: String in ["lane_up", "lane_down", "jump", "slide", "pause"]:
+		_check(_has_pad_event(action), "action '%s' accepts a gamepad" % action)
 
 	var jump := _first_key("jump")
 	_check_eq(jump.physical_keycode, KEY_SPACE, "jump is bound to Space")
@@ -725,19 +748,47 @@ func _test_player() -> void:
 			"sprite frames come from the committed resource (%s)" % frames.resource_path,
 		)
 		_check_eq(frames.get_animation_names().size(), 6, "six Elias animations exist")
-		_check_eq(frames.get_frame_count("run"), 7, "run animation has 7 frames")
+		_check_eq(frames.get_frame_count("run"), 12, "run animation has 12 frames")
+		_check_eq(frames.get_frame_count("idle_a"), 8, "the drink idle has 8 frames")
+		_check(frames.get_animation_loop("idle_a"), "the drink idle loops")
+		# The run sheet is re-cut from separate art, so its figure height is held
+		# to the idle figure's: that is the "same size as the other states"
+		# contract, and it is what the canvas height has to make room for.
+		var run_frame := frames.get_frame_texture("run", 0) as Texture2D
+		var idle_frame := frames.get_frame_texture("idle_a", 0) as Texture2D
+		if run_frame != null and idle_frame != null:
+			var run_h := float(run_frame.get_image().get_used_rect().size.y)
+			var idle_h := float(idle_frame.get_image().get_used_rect().size.y)
+			_check(absf(run_h - idle_h) <= 2.0,
+				"the running figure matches the standing one (%.0f vs %.0f px)" % [run_h, idle_h])
 		_check_eq(frames.get_frame_count("jump"), 3, "jump animation has 3 frames")
-		_check_eq(frames.get_frame_count("slide"), 4, "slide animation has 4 frames")
+		_check_eq(frames.get_frame_count("slide"), 5, "slide animation has 5 frames")
 		_check_eq(frames.get_frame_count("death"), 8, "death animation has 8 frames")
 		var first_run := frames.get_frame_texture("run", 0)
 		_check(first_run != null, "run frame 0 has a texture")
 		if first_run != null:
 			_check(first_run.resource_path.ends_with("run_0.png"), "run frame 0 is run_0.png")
 		_check(frames.get_animation_loop("run"), "run animation loops")
+		_check_near(frames.get_animation_speed("run"), GameConfig.RUN_ANIM_FPS, 0.001,
+			"the run cycle is timed for the authored ground speed")
 		_check(not frames.get_animation_loop("jump"), "jump animation does not loop")
 		_check(not frames.get_animation_loop("death"), "death animation does not loop")
 	player._physics_process(1.0 / 60.0)
 	_check_eq(player.sprite.animation, &"run", "running animation tracks the ground state")
+	# The cadence follows the road: RunWorld feeds the live speed ratio, so the
+	# feet retime through the ramps, the Speed upgrade and the momentum dip.
+	_check_near(player.sprite.speed_scale, 1.0, 0.0001,
+		"the run cycle starts at the authored cadence")
+	player.set_run_speed_scale(1.2)
+	_check_near(player.sprite.speed_scale, 1.2, 0.0001,
+		"a faster road speeds the run cycle up")
+	player.set_run_speed_scale(3.0)
+	_check_near(player.sprite.speed_scale, GameConfig.RUN_ANIM_SPEED_SCALE_MAX, 0.0001,
+		"the cadence is clamped so the sheet never strobes")
+	player.set_run_speed_scale(0.1)
+	_check_near(player.sprite.speed_scale, GameConfig.RUN_ANIM_SPEED_SCALE_MIN, 0.0001,
+		"the cadence is floored so a dip never reads as a walk")
+	player.set_run_speed_scale(1.0)
 
 	player.queue_free()
 
@@ -905,24 +956,51 @@ func _test_health() -> void:
 	_check(not player.take_damage(), "a player at zero hearts cannot be hit again")
 	_check_eq(deaths[0], 1, "died does not fire twice")
 	_check_eq(player.death_play_count, 0,
-		"ordinary fatal hits do not play the car-death animation")
+		"ordinary fatal hits do not play the death animation")
+	# The death sheet belongs to the two "got you" endings: the car and the dog.
+	_check(
+		GameConfig.hazard_uses_death_anim(GameConfig.HazardKind.CAR)
+		and GameConfig.hazard_uses_death_anim(GameConfig.HazardKind.DOG),
+		"cars and dogs are the two death-sheet endings",
+	)
+	_check(not GameConfig.hazard_uses_death_anim(GameConfig.HazardKind.MANHOLE),
+		"an ordinary hazard keeps the hurt pose on the last heart")
 
-	# A fatal car hit swaps to the dedicated knockdown sheet.
+	# A fatal car hit swaps to the dedicated death sheet.
 	player.reset_health()
 	player.health = 1
 	_check(player.take_damage(1, GameConfig.HazardKind.CAR),
 		"the fatal car hit lands")
 	_check_eq(player.death_play_count, 1,
-		"a fatal car hit plays the car-death animation")
+		"a fatal car hit plays the death animation")
 	_check_eq(String(player.sprite.animation), "death",
 		"the sprite switches to the death animation")
 	_check_eq(deaths[0], 2, "the car death also fires died once")
+
+	# A fatal bite is the other "got you" ending: same sheet, not the hurt pose.
+	player.reset_health()
+	player.health = 1
+	_check(player.take_damage(1, GameConfig.HazardKind.DOG),
+		"the fatal dog bite lands")
+	_check_eq(player.death_play_count, 2,
+		"a fatal dog bite plays the death animation")
+	_check_eq(String(player.sprite.animation), "death",
+		"the sprite switches to the death animation on a fatal bite")
+	_check_eq(deaths[0], 3, "the dog death also fires died once")
+
+	# Any other kind still reads as a normal hit, not a scripted death.
+	player.reset_health()
+	player.health = 1
+	_check(player.take_damage(1, GameConfig.HazardKind.MANHOLE),
+		"the fatal manhole hit lands")
+	_check_eq(player.death_play_count, 2,
+		"an ordinary fatal hit keeps the hurt pose")
 
 	player.reset_health()
 	_check(not player._death_played, "reset clears the death-animation guard")
 
 	# Other assertions in this section share `deaths`; put it back to the value
-	# they expect now that the car-death case has been counted.
+	# they expect now that the death cases have been counted.
 	deaths[0] = 1
 	player.reset_health()
 	_check_eq(player.health, GameConfig.MAX_HEARTS, "reset_health restores every heart")
@@ -934,7 +1012,9 @@ func _test_health() -> void:
 	_check(not player.take_damage(), "a shield charge absorbs the hit")
 	_check_eq(player.shield_charges, 0, "the absorbing shield is spent")
 	_check_eq(player.hit_burst_count, flash_before, "a shield absorb does not flash")
+	_check(player.shield_flash_time > 0.0, "a shield absorb starts the cyan block tint")
 	player.reset_health()
+	_check_near(player.shield_flash_time, 0.0, 0.001, "reset clears the block tint")
 
 	# The flash hides itself when the sheet runs out - no lingering sprite.
 	player.hit_burst._process(1.0)
@@ -1018,9 +1098,9 @@ func _test_hazard() -> void:
 		_check_near(box.size.y, float(data["hitbox_h"]), 0.01, "kind %d hitbox height matches data" % kind)
 		_check_near(
 			item.box_y_range().y,
-			-float(data["clearance"]),
+			-float(data.get("hitbox_y", data["clearance"])),
 			0.01,
-			"kind %d bottom edge sits at its clearance" % kind,
+			"kind %d bottom edge sits at its configured height" % kind,
 		)
 		if bool(data["overhead"]):
 			_check(item.requires_slide, "kind %d requires a slide" % kind)
@@ -1031,18 +1111,56 @@ func _test_hazard() -> void:
 			)
 		item.queue_free()
 
-	# The gantry must overlap a standing hitbox and clear a sliding one.
-	var gantry := scene.instantiate() as Hazard
-	add_child(gantry)
-	gantry.set_physics_process(false)
-	gantry.setup(GameConfig.HazardKind.GANTRY, GameConfig.LANE_MIDDLE, 0.0)
-	var span := gantry.box_y_range()
-	var standing_top := -GameConfig.HITBOX_SIZE.y
+	# Every overhead kind must overlap a standing hitbox and clear a sliding one:
+	# that band is the whole reason the slide input exists.
+	# In world pixels: the band is written on the hazard, while the player's box
+	# is written on his 1.3-scaled node, so his on-screen height is 1.3x the
+	# number in GameConfig. Comparing them raw is how a band he can still walk
+	# into once read as "overlaps a standing player".
+	var probe := (load("res://scenes/player.tscn") as PackedScene).instantiate() as Node2D
+	var node_scale := probe.scale.y
+	probe.free()
+	var standing_top := -GameConfig.HITBOX_SIZE.y * node_scale
 	var sliding_top := standing_top * GameConfig.SLIDE_HITBOX_HEIGHT_FACTOR
-	_check(span.y > standing_top, "gantry overlaps a standing player")
-	_check(span.y < sliding_top, "gantry clears a sliding player")
-	_check(span.x < span.y, "gantry hitbox has positive height")
-	gantry.queue_free()
+	for kind: int in GameConfig.HAZARD_DATA:
+		if not bool(GameConfig.HAZARD_DATA[kind]["overhead"]):
+			continue
+		var label := String(GameConfig.HazardKind.find_key(kind))
+		var overhead := scene.instantiate() as Hazard
+		add_child(overhead)
+		overhead.set_physics_process(false)
+		overhead.setup(kind, GameConfig.LANE_MIDDLE, 0.0)
+		var span := overhead.box_y_range()
+		_check(span.y > standing_top, "%s overlaps a standing player" % label)
+		_check(span.y < sliding_top, "%s clears a sliding player" % label)
+		_check(span.x < span.y, "%s hitbox has positive height" % label)
+		# A slide has to outlast the pass: the lethal band plus the player's own
+		# box is the road the duck must cover, and it must fit inside one slide.
+		var duck_px := GameConfig.SLIDE_DURATION * GameConfig.RUN_SPEED
+		var pass_px := (
+			float(GameConfig.HAZARD_DATA[kind]["hitbox_w"]) + GameConfig.HITBOX_SIZE.x
+		)
+		_check(pass_px < duck_px,
+			"%s band passes inside a single slide (%.0f px < %.0f px)" % [
+				label, pass_px, duck_px])
+		overhead.queue_free()
+
+	# The road barrier is the slide case and it has to exist in the shipped
+	# zones: it is the only overhead hazard, so without it the slide is dead.
+	_check(
+		GameConfig.hazard_allows_zone(GameConfig.HazardKind.BARRICADE, GameConfig.Zone.STREET),
+		"the road barrier appears on the street (the slide has a job)",
+	)
+	_check(
+		not GameConfig.hazard_allows_zone(GameConfig.HazardKind.BARRICADE, GameConfig.Zone.SCHOOL)
+		and not GameConfig.hazard_allows_zone(GameConfig.HazardKind.BARRICADE, GameConfig.Zone.HOME),
+		"the road barrier stays on the street",
+	)
+	var overhead_kinds := 0
+	for kind: int in GameConfig.HAZARD_DATA:
+		if bool(GameConfig.HAZARD_DATA[kind]["overhead"]):
+			overhead_kinds += 1
+	_check_eq(overhead_kinds, 1, "one overhead kind covers the slide input")
 
 	# Movement: moving kinds close in faster than the world scrolls.
 	var mover := scene.instantiate() as Hazard
@@ -1072,6 +1190,18 @@ func _test_hazard() -> void:
 	alternate_dog._frame_timer = 0.0
 	alternate_dog._process(0.11)
 	_check_eq(alternate_dog.sprite.frame, 1, "dog walk frames animate")
+
+	# The dog stays on the lane it entered on: it is read at spawn, not chased.
+	_check(alternate_dog.lane_locked, "the dog keeps its spawn lane")
+	var dog_start_lane := alternate_dog.lane
+	alternate_dog._physics_process(1.2)
+	_check_eq(alternate_dog.lane, dog_start_lane, "the dog never changes lanes")
+	_check_near(
+		alternate_dog.position.y,
+		GameConfig.lane_y(dog_start_lane),
+		0.01,
+		"the dog stays on its lane baseline",
+	)
 	alternate_dog.queue_free()
 
 	# --- Street car: two variants, one hitbox, faster than the world -----------
@@ -1146,16 +1276,16 @@ func _test_hazard() -> void:
 	add_child(player)
 	player.set_physics_process(false)
 
-	var live_gantry := scene.instantiate() as Hazard
-	add_child(live_gantry)
-	live_gantry.set_physics_process(false)
-	live_gantry.setup(GameConfig.HazardKind.GANTRY, GameConfig.LANE_MIDDLE, 0.0)
-	live_gantry.position.x = GameConfig.PLAYER_X
+	var live_barrier := scene.instantiate() as Hazard
+	add_child(live_barrier)
+	live_barrier.set_physics_process(false)
+	live_barrier.setup(GameConfig.HazardKind.BARRICADE, GameConfig.LANE_MIDDLE, 0.0)
+	live_barrier.position.x = GameConfig.PLAYER_X
 	await _physics_frames(3)
 	_check_eq(
 		player.health,
 		GameConfig.MAX_HEARTS - 1,
-		"the gantry damages a standing player (live physics)",
+		"the road barrier damages a standing player (live physics)",
 	)
 
 	player.reset_health()
@@ -1165,12 +1295,12 @@ func _test_hazard() -> void:
 	_check_eq(
 		player.health,
 		GameConfig.MAX_HEARTS,
-		"a sliding player passes under the gantry (live physics)",
+		"a sliding player passes under the road barrier (live physics)",
 	)
 
 	player.is_sliding = false
 	player._update_hitbox()
-	live_gantry.queue_free()
+	live_barrier.queue_free()
 	await _physics_frames(2)
 
 	var live_manhole := scene.instantiate() as Hazard
@@ -1202,7 +1332,7 @@ func _test_hazard() -> void:
 	var off_lane := scene.instantiate() as Hazard
 	add_child(off_lane)
 	off_lane.set_physics_process(false)
-	off_lane.setup(GameConfig.HazardKind.GANTRY, GameConfig.LANE_TOP, 0.0)
+	off_lane.setup(GameConfig.HazardKind.BARRICADE, GameConfig.LANE_TOP, 0.0)
 	off_lane.position.x = GameConfig.PLAYER_X
 	player.reset_health()
 	player.air_height = GameConfig.JUMP_APEX
@@ -1244,23 +1374,21 @@ func _test_hazard() -> void:
 	)
 	dog_hit.queue_free()
 
-	# Dog hit with pursuer active triggers caught and died instead of normal damage.
+	# A hit always costs one heart. The chase's second-mistake rule lives in the
+	# pursuer (knock_closer), so it is tested there rather than as a hidden
+	# player-level instant loss.
 	player.reset_health()
-	player.pursuer_active = true
-	var dog_chase_hit := scene.instantiate() as Hazard
-	add_child(dog_chase_hit)
-	dog_chase_hit.set_physics_process(false)
-	dog_chase_hit.setup(GameConfig.HazardKind.DOG, GameConfig.LANE_TOP, 0.0)
-	var dog_caught := [0]
-	var dog_died := [0]
-	player.caught.connect(func(): dog_caught[0] += 1)
-	player.died.connect(func(): dog_died[0] += 1)
-	player._on_hitbox_area_entered(dog_chase_hit)
-	_check_eq(dog_caught[0], 1, "dog hit while pursuer is active triggers caught")
-	_check_eq(dog_died[0], 1, "dog hit while pursuer is active triggers died")
-	_check_eq(player.health, GameConfig.MAX_HEARTS, "dog hit while pursuer is active does not deduct hearts")
-	player.pursuer_active = false
-	dog_chase_hit.queue_free()
+	var dog_second_hit := scene.instantiate() as Hazard
+	add_child(dog_second_hit)
+	dog_second_hit.set_physics_process(false)
+	dog_second_hit.setup(GameConfig.HazardKind.DOG, GameConfig.LANE_TOP, 0.0)
+	player._on_hitbox_area_entered(dog_second_hit)
+	_check_eq(
+		player.health,
+		GameConfig.MAX_HEARTS - 1,
+		"a dog hit during a chase costs one heart like any other hit",
+	)
+	dog_second_hit.queue_free()
 
 	# --- Car jump dodge: a timed jump clears the car from SPRING SHOES 3 on -----
 	var pre_jump_levels: Dictionary = GameState.shop_levels.duplicate()
@@ -1349,6 +1477,35 @@ func _test_spawn_director() -> void:
 		GameConfig.ROW_GAP_MIN >= GameConfig.LANE_SWITCH_TIME * GameConfig.RUN_SPEED * 2.0,
 		"the tightest row gap still allows two lane changes",
 	)
+
+	# Endless keeps tightening past the campaign ramp instead of plateauing.
+	_check(
+		GameConfig.row_gap(
+			GameConfig.ROW_GAP_RAMP_DISTANCE * 3.0, GameConfig.RunMode.ENDLESS)
+		< GameConfig.ROW_GAP_MIN,
+		"endless rows tighten past ROW_GAP_MIN",
+	)
+	_check_near(
+		GameConfig.row_gap(200000.0, GameConfig.RunMode.ENDLESS),
+		GameConfig.ENDLESS_ROW_GAP_FLOOR,
+		0.01,
+		"endless row spacing settles at its floor",
+	)
+	_check_near(
+		GameConfig.row_gap(200000.0, GameConfig.RunMode.CAMPAIGN),
+		GameConfig.ROW_GAP_MIN,
+		0.01,
+		"campaign row spacing keeps its floor",
+	)
+	# The speed upgrade widens rows exactly as much as it speeds the world up,
+	# so it cannot quietly double the hazard rate.
+	for level in 5:
+		_check_near(
+			GameConfig.shop_row_gap_scale(level),
+			GameConfig.shop_speed_multiplier(level),
+			0.0001,
+			"speed level %d keeps the row rate constant" % level,
+		)
 
 	# Fuzz: 10,000 rows, every one must leave at least one lane open.
 	var rng := RandomNumberGenerator.new()
@@ -1819,30 +1976,36 @@ func _test_home_hazards() -> void:
 		GameConfig.HazardKind.COFFEE_TABLE, GameConfig.HazardKind.CUSHION,
 		GameConfig.HazardKind.BOOKSHELF, GameConfig.HazardKind.BOXES,
 	]
-	# Street: the six non-moving street props plus the two encounter kinds.
+	# Street: the five non-moving floor props plus the overhead road barrier and
+	# the two encounter kinds. The barrier stays out of street_props because that
+	# list is also the "static prop standing on the floor" contract below.
 	var street_props: Array[int] = [
 		GameConfig.HazardKind.MANHOLE, GameConfig.HazardKind.DEBRIS,
-		GameConfig.HazardKind.BARRICADE, GameConfig.HazardKind.BRICKS,
+		GameConfig.HazardKind.BRICKS,
 		GameConfig.HazardKind.CONE, GameConfig.HazardKind.DUMPSTER,
 	]
 	var street_kinds: Array[int] = street_props.duplicate()
+	street_kinds.append(GameConfig.HazardKind.BARRICADE)
 	street_kinds.append(GameConfig.HazardKind.DOG)
 	street_kinds.append(GameConfig.HazardKind.CAR)
 	# The dog never rolls through pick_kind (its own encounter clock spawns it),
-	# so the street's random roll set is the props plus the car.
+	# so the street's random roll set is the props plus both slide cases and the
+	# car.
 	var street_roll_kinds: Array[int] = street_props.duplicate()
+	street_roll_kinds.append(GameConfig.HazardKind.BARRICADE)
 	street_roll_kinds.append(GameConfig.HazardKind.CAR)
-	# School: the gantry is disabled, so only these seven kinds roll indoors.
+	# School: these seven kinds roll indoors. The road barrier is street gear, so
+	# it is not one of them.
 	var school_kinds: Array[int] = [
 		GameConfig.HazardKind.MANHOLE, GameConfig.HazardKind.DEBRIS,
 		GameConfig.HazardKind.SIGN,
 		GameConfig.HazardKind.CHAIR, GameConfig.HazardKind.FALBAG,
 		GameConfig.HazardKind.MOP, GameConfig.HazardKind.WETFLOOR,
 	]
-	# Everything that must never appear indoors.
+	# Everything that must never appear in the house.
 	var outdoor: Array[int] = [
 		GameConfig.HazardKind.MANHOLE, GameConfig.HazardKind.DEBRIS,
-		GameConfig.HazardKind.SIGN, GameConfig.HazardKind.GANTRY,
+		GameConfig.HazardKind.SIGN,
 		GameConfig.HazardKind.DOG, GameConfig.HazardKind.CAR,
 		GameConfig.HazardKind.BARRICADE, GameConfig.HazardKind.BRICKS,
 		GameConfig.HazardKind.CONE, GameConfig.HazardKind.DUMPSTER,
@@ -1873,11 +2036,16 @@ func _test_home_hazards() -> void:
 			GameConfig.hazard_allows_zone(kind, GameConfig.Zone.SCHOOL),
 			"%s still appears in the school zone" % kind_name.call(kind),
 		)
+	# The road barrier is the overhead case and it has to exist in the shipped
+	# zones: it is what makes the slide input useful at all.
 	_check(
-		not GameConfig.hazard_allows_zone(GameConfig.HazardKind.GANTRY, GameConfig.Zone.SCHOOL)
-		and not GameConfig.hazard_allows_zone(GameConfig.HazardKind.GANTRY, GameConfig.Zone.STREET)
-		and not GameConfig.hazard_allows_zone(GameConfig.HazardKind.GANTRY, GameConfig.Zone.HOME),
-		"the gantry is disabled in every zone",
+		GameConfig.hazard_allows_zone(GameConfig.HazardKind.BARRICADE, GameConfig.Zone.STREET),
+		"the road barrier is live as the street's slide case",
+	)
+	_check(
+		not GameConfig.hazard_allows_zone(GameConfig.HazardKind.BARRICADE, GameConfig.Zone.SCHOOL)
+		and not GameConfig.hazard_allows_zone(GameConfig.HazardKind.BARRICADE, GameConfig.Zone.HOME),
+		"the road barrier stays on the street",
 	)
 	_check(
 		not GameConfig.hazard_allows_zone(GameConfig.HazardKind.SIGN, GameConfig.Zone.STREET),
@@ -1920,9 +2088,9 @@ func _test_home_hazards() -> void:
 		"street unlocks ignore the home length",
 	)
 	_check(
-		GameConfig.hazard_unlock(GameConfig.HazardKind.GANTRY)
-			== float(GameConfig.HAZARD_UNLOCK[GameConfig.HazardKind.GANTRY]),
-		"the gantry keeps its fixed unlock distance",
+		GameConfig.hazard_unlock(GameConfig.HazardKind.BRICKS)
+			== float(GameConfig.HAZARD_UNLOCK[GameConfig.HazardKind.BRICKS]),
+		"street props keep their fixed unlock distances",
 	)
 	for seconds: float in [5.0, 20.0, 60.0, 300.0]:
 		var tail_len := GameConfig.zone_home_length(seconds)
@@ -1964,9 +2132,8 @@ func _test_home_hazards() -> void:
 		)
 
 	# STREET and SCHOOL never roll a home prop (the inverse freeze guard), and
-	# each zone rolls exactly its own pool: the sign has moved from the street
-	# to the school, the gantry is disabled, and the four new props are
-	# street-only.
+	# each zone rolls exactly its own pool: the sign is school-only, the road
+	# barrier is the street's slide case, and the floor props stay outdoors.
 	var street_rng := RandomNumberGenerator.new()
 	street_rng.seed = 89
 	var street_seen := {}
@@ -1974,13 +2141,16 @@ func _test_home_hazards() -> void:
 		street_seen[SpawnDirector.pick_kind(
 			60000.0, street_rng, GameConfig.Zone.STREET)] = true
 	_check_eq(street_seen.size(), street_roll_kinds.size(),
-		"the street rolls exactly its six props plus the car")
+		"the street rolls exactly its floor props, its slide cases and the car")
 	for kind: int in street_roll_kinds:
 		_check(street_seen.has(kind), "%s rolls in the street" % kind_name.call(kind))
 	_check(
-		not street_seen.has(GameConfig.HazardKind.SIGN)
-		and not street_seen.has(GameConfig.HazardKind.GANTRY),
-		"the sign and gantry never roll in the street",
+		not street_seen.has(GameConfig.HazardKind.SIGN),
+		"the sign never rolls in the street",
+	)
+	_check(
+		street_seen.has(GameConfig.HazardKind.BARRICADE),
+		"the road barrier rolls in the street (the slide has a job)",
 	)
 	for kind: int in home_only:
 		_check(
@@ -1995,6 +2165,10 @@ func _test_home_hazards() -> void:
 			60000.0, school_rng, GameConfig.Zone.SCHOOL)] = true
 	_check_eq(school_seen.size(), school_kinds.size(),
 		"the school rolls all seven of its kinds")
+	_check(
+		not school_seen.has(GameConfig.HazardKind.BARRICADE),
+		"the road barrier never rolls in the school",
+	)
 	for kind: int in school_kinds:
 		_check(
 			school_seen.has(kind),
@@ -2371,6 +2545,16 @@ func _test_game_state() -> void:
 		state.best_for_mode(GameConfig.RunMode.CAMPAIGN), 1200,
 		"best_for_mode can read any mode explicitly",
 	)
+
+	# Bests persist, so the menu readout and the campaign gold-medal rule
+	# survive a restart instead of resetting every launch.
+	var reloaded = load("res://scripts/core/game_state.gd").new()
+	reloaded.save_path = SUITE_SAVE_PATH
+	reloaded._load_wallet()
+	_check_eq(reloaded.best_campaign, 1200, "the campaign best survives a reload")
+	_check_eq(reloaded.best_endless, 900, "the endless best survives a reload")
+	_check_eq(reloaded.coins, state.coins, "the wallet still reloads alongside the bests")
+	reloaded.free()
 
 	state.best_campaign = keep_campaign
 	state.best_endless = keep_endless
@@ -3464,6 +3648,12 @@ func _test_pursuer() -> void:
 		0.01,
 		"chase speed is 407.4 px/s at base",
 	)
+	_check_near(
+		GameConfig.PURSUER_ENTER_SPEED_FACTOR,
+		GameConfig.PURSUER_ENTER_SPEED / GameConfig.RUN_SPEED,
+		0.0001,
+		"the entrance playback factor follows the dash speed",
+	)
 	_check_near(GameConfig.MOMENTUM_DIP_TIME, 1.0, 0.001, "momentum dip lasts 1.0 s")
 	_check_near(GameConfig.PURSUER_CATCH_DISTANCE, 60.0, 0.01, "catch distance is 60 px")
 
@@ -3511,19 +3701,46 @@ func _test_pursuer() -> void:
 		)
 	_check_eq(pursuer.sprite.animation, &"idle", "tanod previews the idle animation")
 
-	# Wake.
+	# Wake: the entrance dash starts off-screen, so a wake is never a sprite
+	# popping into view at the chase gap.
 	var wakes := [0]
 	pursuer.chase_started.connect(func() -> void: wakes[0] += 1)
 	pursuer.wake()
 	_check(pursuer.state == Pursuer.State.CHASE, "wake enters chase")
 	_check(pursuer.visible, "pursuer becomes visible on wake")
 	_check(pursuer.is_active(), "chasing pursuer is active")
-	_check_near(pursuer.gap, GameConfig.PURSUER_WAKE_GAP, 0.01,
-		"wake gap uses the tuned chase distance")
+	_check_near(pursuer.gap, GameConfig.PURSUER_ENTER_GAP, 0.01,
+		"the wake starts the tanod at the off-screen entrance gap")
+	_check(pursuer.position.x < 0.0, "the entrance starts off the left edge")
+	_check_near(pursuer.sprite.speed_scale, GameConfig.PURSUER_ENTER_SPEED_FACTOR, 0.001,
+		"the entrance dash scales the run cycle to the dash speed")
 	_check_eq(wakes[0], 1, "chase_started fires once")
 	pursuer.wake()
 	_check_eq(wakes[0], 1, "wake during chase is a no-op")
-	_check_near(pursuer.gap, GameConfig.PURSUER_WAKE_GAP, 0.01, "wake during chase does not reset gap")
+
+	# The dash in is continuous, and the chase clock waits for it.
+	pursuer._physics_process(GameConfig.PURSUER_ENTER_TIME * 0.5)
+	_check(
+		pursuer.gap > GameConfig.PURSUER_WAKE_GAP
+		and pursuer.gap < GameConfig.PURSUER_ENTER_GAP,
+		"the entrance slides in instead of teleporting",
+	)
+	_check_near(pursuer.chase_time, 0.0, 0.0001,
+		"the chase clock waits for the entrance to finish")
+	_check_near(pursuer.sprite.speed_scale, GameConfig.PURSUER_ENTER_SPEED_FACTOR, 0.001,
+		"the run cycle stays scaled for the whole dash")
+	pursuer._physics_process(GameConfig.PURSUER_ENTER_TIME)
+	_check_near(pursuer.gap, GameConfig.PURSUER_WAKE_GAP, 0.01,
+		"the entrance settles at the tuned chase distance")
+	_check(pursuer.position.x > 0.0, "the tanod is on screen once the entrance ends")
+	_check_near(pursuer.sprite.speed_scale, 1.0, 0.0001,
+		"the run cycle returns to normal once he settles")
+	_check_near(
+		GameConfig.PURSUER_ENTER_GAP - GameConfig.PURSUER_WAKE_GAP,
+		GameConfig.PURSUER_ENTER_SPEED * GameConfig.PURSUER_ENTER_TIME,
+		0.01,
+		"the entrance speed covers the gap in the entrance time",
+	)
 
 	# Gap dynamics: full speed grows the gap (escape), dip shrinks it (pressure).
 	# Both expectations are derived from the tuned factor so retuning the chase
@@ -3570,6 +3787,8 @@ func _test_pursuer() -> void:
 	add_child(chaser)
 	chaser.set_physics_process(false)
 	chaser.wake()
+	# Land the entrance dash first: the checks below are about chase physics.
+	chaser._physics_process(GameConfig.PURSUER_ENTER_TIME)
 	chaser.chase_time = 0.0
 	chaser.set_world_speed(GameConfig.RUN_SPEED * GameConfig.MOMENTUM_DIP_FACTOR)
 	var slow_gap := chaser.gap
@@ -3577,14 +3796,56 @@ func _test_pursuer() -> void:
 	_check(chaser.gap < slow_gap, "a slowdown below base still lets the tanod gain")
 
 	chaser.chase_time = GameConfig.PURSUER_CHASE_RAMP_TIME
+	chaser.set_base_speed(GameConfig.RUN_SPEED * GameConfig.ENDLESS_RAMP_MAX_MULTIPLIER)
 	chaser.set_world_speed(GameConfig.RUN_SPEED * GameConfig.ENDLESS_RAMP_MAX_MULTIPLIER)
 	var ramp_gap := chaser.gap
 	chaser._physics_process(1.0)
 	_check_near(chaser.gap, ramp_gap, 0.01, "at full endless ramp the tanod keeps pace")
+
+	# A late-run dip still closes the gap: the chase is a fraction of the
+	# un-dipped base speed, not of max(world, RUN_SPEED), which used to let him
+	# outrun the dip once the ramp pushed past base speed.
+	chaser.set_world_speed(GameConfig.RUN_SPEED * GameConfig.MOMENTUM_DIP_FACTOR)
+	var late_dip_gap := chaser.gap
+	chaser._physics_process(0.1)
+	_check(chaser.gap < late_dip_gap, "a late-run dip still closes the gap")
 	chaser.queue_free()
+
+	# Second-mistake rule: a hit during a chase knocks the tanod closer, and a
+	# knock that reaches the catch distance ends the run in the lunge.
+	var blocker := scene.instantiate() as Pursuer
+	add_child(blocker)
+	blocker.set_physics_process(false)
+	blocker.wake()
+	blocker._physics_process(GameConfig.PURSUER_ENTER_TIME)
+	blocker.gap = 200.0
+	var blocker_catches := [0]
+	blocker.caught.connect(func() -> void: blocker_catches[0] += 1)
+	blocker.knock_closer(GameConfig.PURSUER_HIT_CLOSE_PX)
+	_check(blocker.gap < 200.0, "a hit during the chase knocks the tanod closer")
+	_check_eq(blocker_catches[0], 0, "one knock alone does not catch Elias")
+	blocker.knock_closer(GameConfig.PURSUER_HIT_CLOSE_PX)
+	_check_eq(blocker_catches[0], 1, "a second knock catches Elias")
+	_check(blocker.state == Pursuer.State.LUNGE, "the catch runs the lunge animation")
+	blocker.queue_free()
+
+	# A clean dip looms but never finishes the job.
+	var dipped := scene.instantiate() as Pursuer
+	add_child(dipped)
+	dipped.set_physics_process(false)
+	dipped.wake()
+	dipped._physics_process(GameConfig.PURSUER_ENTER_TIME)
+	dipped.set_world_speed(GameConfig.RUN_SPEED * GameConfig.MOMENTUM_DIP_FACTOR)
+	for i in 5:
+		dipped._physics_process(1.0)
+	_check_near(dipped.gap, GameConfig.PURSUER_ESCAPE_FLOOR, 0.01,
+		"a clean dip stops at the escape floor")
+	_check(dipped.state == Pursuer.State.CHASE, "a clean dip never catches Elias")
+	dipped.queue_free()
 
 	# Catch by gap closing.
 	pursuer.wake()
+	pursuer._physics_process(GameConfig.PURSUER_ENTER_TIME)
 	var catches := [0]
 	pursuer.caught.connect(func() -> void: catches[0] += 1)
 	pursuer.gap = GameConfig.PURSUER_CATCH_DISTANCE - 10.0
@@ -3626,20 +3887,20 @@ func _test_pursuer() -> void:
 	live.setup(GameConfig.HazardKind.MANHOLE, player.lane, 0.0)
 	live.position.x = GameConfig.PLAYER_X
 
-	player.pursuer_active = true
-	player.invulnerable_time_left = 1.0  # i-frames must not save the player
+	# A hazard hit is always normal damage. The tanod's second-mistake rule is a
+	# visible knock applied by RunWorld, not a hidden instant loss.
+	player.invulnerable_time_left = 0.0
 	await _physics_frames(4)
-	_check_eq(caught_count[0], 1, "hazard while chased emits caught")
-	_check_eq(died_count[0], 1, "hazard while chased emits died")
-	_check_eq(damaged_count[0], 0, "hazard while chased never emits damaged")
-	_check_eq(player.health, GameConfig.MAX_HEARTS, "hazard while chased loses no hearts")
+	_check_eq(damaged_count[0], 1, "a hazard hit costs a heart even mid-chase")
+	_check_eq(caught_count[0], 0, "one hazard hit never catches Elias by itself")
+	_check_eq(died_count[0], 0, "one hazard hit never ends the run by itself")
+	_check_eq(player.health, GameConfig.MAX_HEARTS - 1, "the mid-chase hit removes one heart")
 
 	player.reset_health()
 	caught_count[0] = 0
 	died_count[0] = 0
 	damaged_count[0] = 0
 	player.invulnerable_time_left = 0.0
-	player.pursuer_active = false
 	var live2 := (load("res://scenes/hazard.tscn") as PackedScene).instantiate() as Hazard
 	add_child(live2)
 	live2.set_physics_process(false)
@@ -3937,10 +4198,10 @@ func _test_countdown() -> void:
 		"the player is frozen during the countdown")
 	_check(not player.is_processing_unhandled_input(),
 		"player input is locked during the countdown")
-	_check_eq(player.sprite.animation, &"idle",
+	_check(Player.IDLE_ANIMS.has(player.sprite.animation),
 		"Elias idles at the start line, not running on the spot")
 	_check(player.sprite.is_playing(), "the idle loop is running")
-	_check_eq(player._current_anim, &"idle",
+	_check_eq(player._current_anim, player.idle_anim,
 		"the animation state knows it is idling")
 	_check(world.pause_menu._can_pause(),
 		"the pause button still works during the countdown")
@@ -3998,7 +4259,7 @@ func _test_countdown() -> void:
 		world._physics_process(0.05)
 	_check_eq(countdown.beat, 2, "the beat drops to 2")
 	_check_eq(countdown.beat_label.text, "2", "the overlay shows 2")
-	_check_eq(player.sprite.animation, &"idle",
+	_check_eq(player.sprite.animation, player.idle_anim,
 		"the idle holds through the ticks")
 	_check_near(countdown.tick_sfx.pitch_scale,
 		GameConfig.COUNTDOWN_TICK_PITCH_STEP, 0.001, "the tick climbs a rung")
@@ -4034,6 +4295,10 @@ func _test_countdown() -> void:
 	_check_eq(player.sprite.animation, &"run",
 		"GO switches Elias from the idle to the run cycle")
 	_check_eq(player._current_anim, &"run", "the animation state follows GO")
+	_check(player.blend_sprite.visible,
+		"GO dissolves the start-line pose into the run cycle")
+	_check_eq(player.blend_sprite.animation, player.idle_anim,
+		"the dissolving pose is the idle frame he was holding")
 	_check_near(countdown.last_cue_offset, countdown.GO_CUE_OFFSET, 0.001,
 		"GO seeks the spoken GO hit")
 	_check(countdown.go_sfx.playing and countdown.cue_sfx.playing,
@@ -4250,6 +4515,18 @@ func _test_settings() -> void:
 	panel.debug_check.button_pressed = not was_debug
 	_check_eq(GameState.debug_overlay, not was_debug, "the debug toggle writes through to GameState")
 	GameState.set_debug_overlay(was_debug)
+
+	# Levels persist: a slider move writes through to the save, and a reload
+	# brings it back. Untouched buses stay at their default.
+	GameState.set_audio_percent(SettingsPanel.BUS_SFX, 40.0)
+	var reloaded_settings = load("res://scripts/core/game_state.gd").new()
+	reloaded_settings.save_path = SUITE_SAVE_PATH
+	reloaded_settings._load_wallet()
+	_check_near(reloaded_settings.sfx_percent, 40.0, 0.01, "the SFX level survives a reload")
+	_check_near(reloaded_settings.master_percent, 100.0, 0.01,
+		"untouched levels stay at their default")
+	reloaded_settings.free()
+	GameState.set_audio_percent(SettingsPanel.BUS_SFX, 100.0)
 
 	# The fullscreen toggle tracks its state (window mode itself is
 	# platform-dependent, so only the control is asserted).
@@ -4594,6 +4871,9 @@ func _test_scenes() -> void:
 			_check_near(world.speed,
 				world._base_speed() * GameConfig.MOMENTUM_DIP_FACTOR, 0.1,
 				"world holds at 75% of its ramped speed during the dip")
+			_check_near(world.player.sprite.speed_scale,
+				world.speed / GameConfig.RUN_ANIM_REFERENCE_SPEED, 0.001,
+				"the run cycle keeps step with the dipped road speed")
 			for i in 45:
 				world._physics_process(1.0 / 60.0)
 			_check(
@@ -4611,6 +4891,10 @@ func _test_scenes() -> void:
 			world.hazards.add_child(sync_hazard)
 			sync_hazard.setup(GameConfig.HazardKind.MANHOLE, GameConfig.LANE_MIDDLE, GameConfig.RUN_SPEED)
 			sync_hazard.position.x = 1200.0
+			# Park the chase so this damage wakes the tanod again instead of
+			# knocking him into a catch (the knock rule has its own suite).
+			world.pursuer.state = Pursuer.State.DORMANT
+			world.pursuer.gap = GameConfig.PURSUER_DORMANT_GAP
 			world._on_player_damaged(world.player.health - 1)
 			world._physics_process(1.0 / 60.0)
 			sync_hazard._physics_process(1.0 / 60.0)
@@ -4622,14 +4906,74 @@ func _test_scenes() -> void:
 			)
 			sync_hazard.queue_free()
 
-			# Missed item also wakes the pursuer.
+			# A missed item only breaks the chain: it never summons the tanod,
+			# so he cannot appear for a mistake the player did not make.
 			world.pursuer.state = Pursuer.State.DORMANT
 			world.pursuer.visible = false
+			world.score_system.chain = 4
 			world._on_item_missed()
-			_check(world.pursuer.state == Pursuer.State.CHASE, "missed item wakes the pursuer through the world")
+			_check_eq(world.score_system.chain, 0, "a missed item breaks the combo")
+			_check(world.pursuer.state == Pursuer.State.DORMANT,
+				"a missed item does not summon the tanod")
+			_check(not world.pursuer.visible, "a missed item leaves the tanod hidden")
+
+			# A leftover item scrolling past during a zone exit is not a miss:
+			# Elias cannot react while he is sprinting off the boundary.
+			world.score_system.chain = 4
+			world.zone_swap_active = true
+			world._on_item_missed()
+			world.zone_swap_active = false
+			_check_eq(world.score_system.chain, 4,
+				"a miss during a zone exit is ignored")
+			world.score_system.reset_combo()
+
+			# A last-heart bite or car hit keeps its death sheet even mid-chase:
+			# the second-mistake knock is skipped, so the tanod cannot turn the
+			# crash into an arrest and swallow the death animation.
+			world.pursuer.state = Pursuer.State.CHASE
+			world.pursuer._enter_time = 0.0
+			world.pursuer.gap = GameConfig.PURSUER_CATCH_DISTANCE \
+				+ GameConfig.PURSUER_HIT_CLOSE_PX * 0.5
+			var fatal_gap := world.pursuer.gap
+			var cue_before := world.fail_cue_play_count
+			world.player.reset_health()
+			# A shield charge would eat the hit before the last heart goes.
+			world.player.shield_charges = 0
+			world.player.health = 1
+			_check(world.player.take_damage(1, GameConfig.HazardKind.DOG),
+				"a last-heart bite lands while the tanod is chasing")
+			_check_near(world.pursuer.gap, fatal_gap, 0.01,
+				"a fatal bite skips the second-mistake knock")
+			_check(not world._caught, "a fatal bite is not reported as a catch")
+			_check(not world.arrest.visible,
+				"a fatal bite never shows the arrest grab")
+			_check(world.player.sprite.visible,
+				"the death sheet stays on screen during the chase")
+			_check_eq(String(world.player.sprite.animation), "death",
+				"the death animation plays instead of the arrest")
+			_check(not world.results.visible,
+				"the results card waits for the death sheet to play")
+			_check_near(world.death_hold_time_left, GameConfig.DEATH_HOLD_TIME, 0.001,
+				"a fatal bite holds the card for one death beat")
+			# The cue belongs to the beat, not the card: the hold is not silent.
+			_check_eq(world.fail_cue_play_count, cue_before + 1,
+				"the fail cue starts with the death beat, not the card")
+			_check(world.fail_sting.playing, "the fail sting fills the death beat")
+			var death_steps := int(ceil(GameConfig.DEATH_HOLD_TIME * 60.0)) + 2
+			for i in death_steps:
+				world._physics_process(1.0 / 60.0)
+			_check(world.results.visible,
+				"the results card lands once the death beat is over")
+			_check_eq(world.results.title_label.text, "OUT OF HEARTS",
+				"a fatal bite ends OUT OF HEARTS, not CAUGHT!")
+			_check_eq(world.fail_cue_play_count, cue_before + 1,
+				"the reveal does not restart the fail cue")
+			# Later scene checks reuse this player, so hand it back alive.
+			world.player.reset_health()
+			world.pursuer.state = Pursuer.State.DORMANT
+			world.pursuer.gap = GameConfig.PURSUER_DORMANT_GAP
 
 			# Chase death: hazard while active -> CAUGHT! after the arrest.
-			world.player.pursuer_active = true
 			world._on_player_caught()
 			_check(not world.is_running, "caught stops the run")
 			_check(world.arrest.visible, "caught shows the arrest grab")
@@ -4637,6 +4981,8 @@ func _test_scenes() -> void:
 			world._on_arrest_finished()
 			_check(world.results.visible, "caught shows the game over overlay")
 			_check(world.results.title_label.text == "CAUGHT!", "caught shows CAUGHT!")
+			_check(world.results.shop_button != null,
+				"the report card offers the store so run coins can be spent")
 			_check(
 				world.results.stat_text("score") == "%06d" % world.score_system.score,
 				"caught fills the final score readout",
@@ -4845,12 +5191,25 @@ func _test_scenes() -> void:
 				"rebuilding the rung does not add wallet coins")
 			world.score_system.reset_combo()
 
+			# Shield feedback: a spent charge clinks (the HUD flash rides the same
+			# signal) so the paid upgrade is visible the moment it works.
+			world.player.shield_charges = 1
+			world.player.shield_max = 1
+			world.player.invulnerable_time_left = 0.0
+			var shield_before := world.shield_break_play_count
+			world.player.take_damage()
+			_check_eq(world.shield_break_play_count, shield_before + 1,
+				"a spent shield charge plays its block cue")
+			world.player.shield_charges = 0
+
 			for i in GameConfig.MAX_HEARTS:
 				world.player.invulnerable_time_left = 0.0
 				world.player.take_damage()
 			_check_eq(world.player.health, 0, "three hits empty the hearts")
 			_check(not world.is_running, "the run stops when the last heart is lost")
 			_check(world.results.visible, "the game over overlay appears on death")
+			_check_near(world.death_hold_time_left, 0.0, 0.0001,
+				"an ordinary death reveals the card at once, with no death beat")
 			_check_eq(
 				world.hud.get_heart_texture(0).resource_path,
 				"res://assets/heart/heart_empty.png",
@@ -4870,6 +5229,13 @@ func _first_key(action: String) -> InputEventKey:
 	var events := InputMap.action_get_events(action)
 	_check(events.size() > 0, "action '%s' has at least one event" % action)
 	return events[0] as InputEventKey
+
+
+func _has_pad_event(action: String) -> bool:
+	for event in InputMap.action_get_events(action):
+		if event is InputEventJoypadButton or event is InputEventJoypadMotion:
+			return true
+	return false
 
 
 func _section(title: String) -> void:
@@ -4893,6 +5259,417 @@ func _check_ne(actual: Variant, expected: Variant, label: String) -> void:
 
 func _check_near(actual: float, expected: float, tolerance: float, label: String) -> void:
 	_check(absf(actual - expected) <= tolerance, "%s (expected %.3f, got %.3f)" % [label, expected, actual])
+
+
+## The autoplay bot's decision maths. A live sweep is the tool's job
+## (tools/solvability_bot.tscn); here the boxes, the timings and the lane choice
+## are pinned so a change to either side fails loudly.
+## The three-lane wall, and the two guards that stop it.
+##
+## A dog runs 200 px/s faster than the rows, so left alone it catches the row it
+## was spawned behind. The dog's lane is reserved away from rows, which means a
+## two-lane row plus the dog shuts all three lanes at the same x - no lane change
+## survives that. A car does the same at 700 px/s. Neither can be slowed out of
+## it (a throttled special just trails its own row for the whole encounter), so
+## the guard sits on the rows: while a dog or car is out no row may close a
+## second lane, so its lane plus one row lane still leaves a lane open at every
+## x - and the special keeps the speed its encounter was designed around.
+func _test_dog_row_gap() -> void:
+	var scene := load("res://scenes/hazard.tscn") as PackedScene
+	var box := Node2D.new()
+	add_child(box)
+	var director := SpawnDirector.new()
+	add_child(director)
+	director.setup(box, 7)
+
+	# 1. Left alone, the dog closes a 300 px gap to nothing.
+	# The world travels leftwards, so "behind the row" is the larger x.
+	var row_a := _place_hazard(scene, box, GameConfig.HazardKind.DUMPSTER, 1,
+		GameConfig.PLAYER_X + 1200.0)
+	var row_b := _place_hazard(scene, box, GameConfig.HazardKind.DUMPSTER, 2,
+		GameConfig.PLAYER_X + 1200.0)
+	var dog := _place_hazard(scene, box, GameConfig.HazardKind.DOG, 0,
+		GameConfig.PLAYER_X + 1500.0)
+	var opening := dog.position.x - row_a.position.x
+	_check_near(opening, 300.0, 1.0, "the dog starts 300 px behind the row")
+	await _physics_frames(90)
+	var closed_to := dog.position.x - row_a.position.x
+	_check(closed_to < 40.0 and closed_to > -40.0,
+		"left alone the dog catches the row it was spawned behind (%+.0f px)" % closed_to)
+
+	# 2. Level with the row, it is a wall: all three lanes hold a hazard in his
+	# box at the same x, so no lane change can save him. The row alone is fair.
+	var wall_a := _place_hazard(scene, box, GameConfig.HazardKind.DUMPSTER, 1,
+		GameConfig.PLAYER_X)
+	var wall_b := _place_hazard(scene, box, GameConfig.HazardKind.DUMPSTER, 2,
+		GameConfig.PLAYER_X)
+	var wall_dog := _place_hazard(scene, box, GameConfig.HazardKind.DOG, 0,
+		GameConfig.PLAYER_X + 30.0)
+	_check_eq(_lanes_closed_at([wall_a, wall_b], GameConfig.PLAYER_X), 2,
+		"a two-lane row leaves the third lane open")
+	_check_eq(_lanes_closed_at([wall_a, wall_b, wall_dog], GameConfig.PLAYER_X), 3,
+		"a two-lane row with the dog level with it closes all three lanes")
+	_check(not wall_dog.requires_slide and not wall_a.requires_slide,
+		"and none of them is duckable, so nothing on the body saves him either")
+
+	# 3. So while a dog is out, spawn_row never closes a second lane either.
+	box.queue_free()
+	await _physics_frames(2)
+	var box2 := Node2D.new()
+	add_child(box2)
+	director.hazards = box2
+	director._dog_reserved_lane = 0
+	_check(director.dog_on_road(), "a running dog counts as a special on the road")
+	var dog_widest := 0
+	for i in 60:
+		var dog_row: Array[int] = director.spawn_row(GameConfig.DOG_FIRST_DISTANCE,
+			GameConfig.RUN_SPEED)
+		dog_widest = maxi(dog_widest, dog_row.size())
+	_check_eq(dog_widest, 1, "no row closes a second lane while a dog is on the road")
+	director._dog_reserved_lane = -1
+	_check(not director.dog_on_road(), "with the dog gone the rows may widen again")
+
+	# 4. The car bunches the same way, and the car wall has the same shape.
+	var car_row := _place_hazard(scene, box2, GameConfig.HazardKind.DUMPSTER, 1,
+		GameConfig.PLAYER_X + 1200.0)
+	var chase_car := _place_hazard(scene, box2, GameConfig.HazardKind.CAR, 0,
+		GameConfig.PLAYER_X + 1800.0)
+	await _physics_frames(60)
+	_check(chase_car.position.x < car_row.position.x - 20.0,
+		"left alone the car overtakes the row it was spawned behind")
+	var car_wall_a := _place_hazard(scene, box2, GameConfig.HazardKind.DUMPSTER, 1,
+		GameConfig.PLAYER_X)
+	var car_wall_b := _place_hazard(scene, box2, GameConfig.HazardKind.DUMPSTER, 2,
+		GameConfig.PLAYER_X)
+	var car_level := _place_hazard(scene, box2, GameConfig.HazardKind.CAR, 0,
+		GameConfig.PLAYER_X + 40.0)
+	_check_eq(_lanes_closed_at([car_wall_a, car_wall_b, car_level], GameConfig.PLAYER_X), 3,
+		"a two-lane row with the car level with it closes all three lanes")
+	_check_eq(_lanes_closed_at([car_wall_a, car_level], GameConfig.PLAYER_X), 2,
+		"a single-lane row with the car level with it still leaves a lane open")
+
+	# 5. So while a car is out, spawn_row never closes a second lane.
+	director._start_car_warning(1, GameConfig.RUN_SPEED)
+	_check(director.car_on_road(), "a warned car counts as a car on the road")
+	var widest := 0
+	for i in 60:
+		var row: Array[int] = director.spawn_row(GameConfig.CAR_FIRST_DISTANCE,
+			GameConfig.RUN_SPEED)
+		widest = maxi(widest, row.size())
+	_check_eq(widest, 1, "no row closes a second lane while a car is on the road")
+	for i in range(director._car_warnings.size() - 1, -1, -1):
+		var warning := director._car_warnings[i].get("warning") as Node
+		if is_instance_valid(warning):
+			warning.queue_free()
+	director._car_warnings = []
+	_check(not director.car_on_road(), "with the car gone the rows may widen again")
+
+	# 6. A dog with a row straight in front of it still runs. The guard is on the
+	# rows, not on the dog's speed: the old distance throttle froze a dog for
+	# good as soon as rows were closer together than the gap it wanted, and a
+	# dog that never enters is a hazard the player never meets.
+	box2.queue_free()
+	await _physics_frames(2)
+	var box3 := Node2D.new()
+	add_child(box3)
+	director.hazards = box3
+	director._next_dog_distance = 1.0e9
+	_place_hazard(scene, box3, GameConfig.HazardKind.DUMPSTER, 1,
+		GameConfig.PLAYER_X + 2000.0)
+	var running := _place_hazard(scene, box3, GameConfig.HazardKind.DOG, 0,
+		GameConfig.PLAYER_X + 2400.0)
+	director._active_dog = running
+	director._dog_reserved_lane = 0
+	var start_x := running.position.x
+	for i in 90:
+		director.tick(1.0 / 60.0, GameConfig.RUN_SPEED, 100.0)
+		await _physics_frames(1)
+	_check(running.position.x < start_x - 400.0,
+		"a dog with a row right ahead of it still runs (%.0f px in 1.5 s)"
+			% (start_x - running.position.x))
+	_check(running.position.x > GameConfig.PLAYER_X,
+		"and it has not leapt past the player in the same breath")
+	box3.queue_free()
+	director._active_dog = null
+	director._dog_reserved_lane = -1
+	director.queue_free()
+	await _physics_frames(2)
+
+
+func _place_hazard(scene: PackedScene, parent: Node2D, kind: GameConfig.HazardKind,
+		lane: int, x: float) -> Hazard:
+	var hazard := scene.instantiate() as Hazard
+	parent.add_child(hazard)
+	hazard.setup(kind, lane, GameConfig.RUN_SPEED)
+	hazard.position.x = x
+	return hazard
+
+
+## Lanes holding a non-duckable hazard whose box overlaps Elias's box at [param
+## x]. Three means no lane change can save him.
+func _lanes_closed_at(hazards: Array, x: float) -> int:
+	var closed := {}
+	for child in hazards:
+		var hazard := child as Hazard
+		if hazard == null or hazard.requires_slide:
+			continue
+		var half := (hazard.shape.shape as RectangleShape2D).size.x * 0.5
+		if absf(hazard.position.x - x) <= half + GameConfig.HITBOX_SIZE.x * 0.5:
+			closed[hazard.lane] = true
+	return closed.size()
+
+
+func _test_solvability_bot() -> void:
+	_check_near(SolvabilityBot.air_height_at(0.0), 0.0, 0.0001,
+		"a jump starts on the road")
+	_check_near(SolvabilityBot.air_height_at(GameConfig.JUMP_AIRTIME * 0.5),
+		GameConfig.JUMP_APEX, 0.5, "the jump arc peaks at JUMP_APEX at half airtime")
+	_check(SolvabilityBot.slide_covers(0.05, 0.39),
+		"a slide covers the barricade's pass")
+	_check(not SolvabilityBot.slide_covers(0.05, GameConfig.SLIDE_DURATION + 0.05),
+		"a slide cannot cover a pass longer than the duck")
+	_check(SolvabilityBot.slide_can_cover(0.40, 0.787),
+		"ducking on time still covers a beam first seen 0.4 s out")
+	_check(not SolvabilityBot.slide_can_cover(0.05, 0.55),
+		"a pass longer than the duck is never plan-able")
+
+	var scene := load("res://scenes/hazard.tscn") as PackedScene
+	var cone := scene.instantiate() as Hazard
+	add_child(cone)
+	cone.set_physics_process(false)
+	cone.setup(GameConfig.HazardKind.CONE, GameConfig.LANE_MIDDLE, GameConfig.RUN_SPEED)
+	cone.position.x = GameConfig.PLAYER_X + 500.0
+	var beam := scene.instantiate() as Hazard
+	add_child(beam)
+	beam.set_physics_process(false)
+	beam.setup(GameConfig.HazardKind.BARRICADE, GameConfig.LANE_TOP, GameConfig.RUN_SPEED)
+	beam.position.x = GameConfig.PLAYER_X + 900.0
+	var car := scene.instantiate() as Hazard
+	add_child(car)
+	car.set_physics_process(false)
+	car.setup(GameConfig.HazardKind.CAR, GameConfig.LANE_BOTTOM, GameConfig.RUN_SPEED)
+	car.position.x = GameConfig.PLAYER_X + 1400.0
+	await _physics_frames(2)
+
+	_check_near(cone.box_y_range().x, -64.0, 0.01,
+		"the cone's box starts 64 px above the road")
+	_check_near(beam.box_y_range().x, -140.0, 0.01,
+		"the barricade's lethal band hangs under the beam")
+	_check_near(beam.box_y_range().y, -104.0, 0.01,
+		"and its underside sits as high as a standing player can still reach")
+	_check_near(car.box_y_range().x, -100.0, 0.01, "the car's box is 100 px tall")
+
+	# Contact is measured on his *lean-widened* box: the 6 degree lane lean adds
+	# ~12 px a side, and trusting the unrotated width is how a lane reads clear
+	# while its corner is already touching.
+	_check_eq(SolvabilityBot.CONTACT_SLACK, 12.0,
+		"the contact model pads Elias's box for the lane lean")
+	var cone_times := SolvabilityBot.overlap_times(cone)
+	_check_near(cone_times.x, 1.023, 0.002,
+		"a cone 500 px out reaches Elias in ~1.02 s at base speed")
+	_check_near(cone_times.y - cone_times.x,
+		(GameConfig.HITBOX_SIZE.x + 50.0 + SolvabilityBot.CONTACT_SLACK * 2.0)
+			/ GameConfig.RUN_SPEED, 0.002,
+		"its pass is the cone's width plus Elias's lean-widened box")
+	var car_times := SolvabilityBot.overlap_times(car)
+	_check_near(car_times.y - car_times.x,
+		(GameConfig.HITBOX_SIZE.x + 280.0 + SolvabilityBot.CONTACT_SLACK * 2.0)
+			/ (GameConfig.RUN_SPEED + 700.0), 0.002,
+		"the car's pass is a third of a second of road even at base speed")
+
+	_check(SolvabilityBot.jump_covers(cone, 0.10, 0.377),
+		"a jump clears a 64 px road prop")
+	_check(not SolvabilityBot.jump_covers(car, 0.0, 0.31),
+		"a jump cannot clear the car's sweep")
+	_check(not SolvabilityBot.jump_covers(beam, 0.10, 0.377),
+		"a jump never clears the overhead beam")
+	_check(SolvabilityBot.jump_can_clear(cone, 1.0, 1.28),
+		"the plan-ahead check clears a cone from any distance")
+	_check(not SolvabilityBot.jump_can_clear(car, 1.0, 1.31),
+		"the plan-ahead check never plans a jump over a car")
+	# The debris is 96 px wide, so its pass is longer than the arc above it:
+	# the bot has to dodge it rather than jump it at base speed.
+	var debris := scene.instantiate() as Hazard
+	add_child(debris)
+	debris.set_physics_process(false)
+	debris.setup(GameConfig.HazardKind.DEBRIS, GameConfig.LANE_TOP, GameConfig.RUN_SPEED)
+	debris.position.x = GameConfig.PLAYER_X + 1000.0
+	await _physics_frames(1)
+	var debris_window := SolvabilityBot.overlap_times(debris)
+	_check(not SolvabilityBot.jump_can_clear(debris, debris_window.x, debris_window.y),
+		"the wide debris pass outlasts the jump arc, so it must be dodged")
+	debris.queue_free()
+
+	var threats := SolvabilityBot.lane_threats([cone, beam, car] as Array[Hazard])
+	_check_eq(threats[GameConfig.LANE_MIDDLE]["hazard"], cone,
+		"the nearest hazard in a lane is that lane's threat")
+	_check_eq(threats[GameConfig.LANE_TOP]["hazard"], beam,
+		"the beam is the top lane's threat")
+	_check_eq(threats[GameConfig.LANE_BOTTOM]["hazard"], car,
+		"the car is the bottom lane's threat")
+	var calm: Array[Dictionary] = []
+	for lane in GameConfig.LANE_COUNT:
+		calm.append({
+			"time": 1.2 if lane == GameConfig.LANE_MIDDLE else 1.4,
+			"start": 1.2, "end": 1.5, "hazard": null,
+		})
+	_check_eq(SolvabilityBot.best_lane(calm, GameConfig.LANE_MIDDLE),
+		GameConfig.LANE_MIDDLE, "a lane with over a second of road is kept")
+	_check(SolvabilityBot.lane_time(threats, GameConfig.LANE_TOP) > 0.0,
+		"a lane with an arriving hazard still has positive time")
+	var boxed: Array[Dictionary] = [
+		{"time": 0.0, "start": 0.0, "end": 0.2, "hazard": beam},
+		{"time": 0.0, "start": 0.0, "end": 0.2, "hazard": cone},
+		{"time": 0.0, "start": 0.0, "end": 0.2, "hazard": car},
+	]
+	_check(SolvabilityBot.lane_time(boxed, GameConfig.LANE_TOP) > 0.0,
+		"a lane already under the beam is still livable, because a duck is instant")
+	_check_near(SolvabilityBot.lane_time(boxed, GameConfig.LANE_MIDDLE), 0.0, 0.0001,
+		"a lane already inside a ground prop's box is a dead end")
+
+	var clear: Array[Dictionary] = []
+	for lane in GameConfig.LANE_COUNT:
+		clear.append({"time": INF, "start": INF, "end": INF, "hazard": null})
+	_check_eq(SolvabilityBot.best_lane(clear, GameConfig.LANE_MIDDLE),
+		GameConfig.LANE_MIDDLE, "a clear lane is kept, so the bot never weaves")
+	clear[GameConfig.LANE_MIDDLE] = {
+		"time": 0.05, "start": 0.05, "end": 0.3, "hazard": cone,
+	}
+	_check_eq(SolvabilityBot.best_lane(clear, GameConfig.LANE_MIDDLE),
+		GameConfig.LANE_TOP, "a threatened lane is left for an open one")
+
+	cone.position.x = GameConfig.PLAYER_X - 500.0
+	_check(SolvabilityBot.overlap_times(cone).y < 0.0,
+		"a hazard already behind Elias is not a threat")
+	cone.queue_free()
+	beam.queue_free()
+	car.queue_free()
+	await _physics_frames(2)
+
+
+# --- Art clearance -----------------------------------------------------------
+
+## How far a frame's drawn top may sit inside a hazard's painted band before it
+## counts as clipping: get_used_rect() includes the frame's faint anti-aliased
+## edge, which is sub-pixel at the scale the art is drawn.
+const ART_EDGE_PX := 2.0
+
+
+## Per-frame art-vs-hazard clearance, in world pixels above the lane baseline.
+##
+## The Player node is scaled 1.3 in scenes/player.tscn and both his art and his
+## hitbox are children of it, so everything about him is 1.3x the figure written
+## in GameConfig - while a hazard's band is written in world pixels directly.
+## Comparing a node-space crouch with a world-space beam is how the slide was
+## once declared clear by 20 px while its head was actually level with the beam.
+## These checks measure what is drawn, in one space.
+func _test_art_clearance() -> void:
+	var scene := load("res://scenes/player.tscn") as PackedScene
+	_check(scene != null, "player scene loads for the clearance check")
+	if scene == null:
+		return
+	var player := scene.instantiate() as Player
+	add_child(player)
+	var frames := player.sprite.sprite_frames
+	var node_scale := player.scale.y
+	_check_near(node_scale, 1.3, 0.001, "the player node carries the 1.3 art scale")
+
+	var beam := GameConfig.HAZARD_DATA[GameConfig.HazardKind.BARRICADE]
+	var underside := float(beam["hitbox_y"])
+	var band_top := underside + float(beam["hitbox_h"])
+	var standing_box := GameConfig.HITBOX_SIZE.y * node_scale
+	var sliding_box := standing_box * GameConfig.SLIDE_HITBOX_HEIGHT_FACTOR
+
+	# Gameplay first: the sliding box has to pass under the beam, and a standing
+	# one has to reach into it, or the hazard stops reading as "duck".
+	_check(sliding_box <= underside - 16.0,
+		"the sliding hitbox clears the beam (%.1f px box, beam at %.1f)"
+			% [sliding_box, underside])
+	_check(standing_box > band_top - 8.0,
+		"a standing hitbox reaches the beam's band (%.1f px box, band to %.1f)"
+			% [standing_box, band_top])
+
+	# Then the art. The crouch is the only pose that has to fit under the beam,
+	# and it is drawn without a lane lean (Player._apply_pose), so its flat top
+	# is the one that ships.
+	var worst_slide := -INF
+	var worst_frame := -1
+	for i in frames.get_frame_count(&"slide"):
+		var top := _frame_top_above_feet(
+			frames.get_frame_texture(&"slide", i), node_scale, 0.0)
+		if top > worst_slide:
+			worst_slide = top
+			worst_frame = i
+	_check(worst_slide <= underside + ART_EDGE_PX,
+		"every crouched slide frame clears the beam (worst: frame %d at %.1f px, beam %.1f)"
+			% [worst_frame, worst_slide, underside])
+
+	# Every standing pose must be tall enough to read as hitting the beam rather
+	# than sailing under it, lean included. Hurt is left out on purpose: it is a
+	# reaction pose played while the i-frames hold, not a pose he approaches in.
+	var standing_anims: Array[StringName] = [&"run"]
+	standing_anims.append_array(Player.IDLE_ANIMS)
+	for anim in standing_anims:
+		if not frames.has_animation(anim):
+			continue
+		var shortest := INF
+		for i in frames.get_frame_count(anim):
+			shortest = minf(shortest, _frame_top_above_feet(
+				frames.get_frame_texture(anim, i), node_scale,
+				GameConfig.LANE_LEAN_DEGREES))
+		_check(shortest > underside + 8.0,
+			"the standing %s art reaches the beam (%.1f px vs %.1f)"
+				% [String(anim), shortest, underside])
+
+	# The jump has to read over the tallest road prop, not just over the low ones.
+	var tallest_prop := 0.0
+	for kind in GameConfig.HAZARD_DATA:
+		var data: Dictionary = GameConfig.HAZARD_DATA[kind]
+		if bool(data.get("overhead", false)):
+			continue
+		var zones: Array = data.get("zones", [])
+		if not zones.has(GameConfig.Zone.STREET):
+			continue
+		tallest_prop = maxf(tallest_prop,
+			float(data.get("hitbox_y", data["clearance"])) + float(data["hitbox_h"]))
+	_check(GameConfig.JUMP_APEX > tallest_prop + 8.0,
+		"the jump apex clears the tallest street prop (%.1f px apex, %.1f px prop)"
+			% [GameConfig.JUMP_APEX, tallest_prop])
+
+	# And hold the pose the art checks assume: a crouch never banks its art into
+	# the beam, while a standing lane change still leans.
+	player.slide()
+	player.move_lane(1)
+	await _physics_frames(6)
+	_check(player.is_sliding, "the slide is running for the lean check")
+	_check_near(player.sprite.rotation, 0.0, 0.0001,
+		"a crouched slide does not bank its art into the beam")
+	await _physics_frames(30)
+	_check(not player.is_sliding, "the slide is over for the lean check")
+	player.move_lane(-1)
+	await _physics_frames(4)
+	_check(absf(rad_to_deg(player.sprite.rotation)) > 1.0,
+		"a standing lane change still leans")
+	player.queue_free()
+	await _physics_frames(2)
+
+
+## Drawn top of one sprite frame, in world px above the feet, with the sprite
+## centred, scaled by PLAYER_SCALE, rotated by [param lean_deg] about its centre
+## and offset by half the nominal figure height - the transform _apply_pose sets.
+func _frame_top_above_feet(tex: Texture2D, node_scale: float, lean_deg: float) -> float:
+	var img := tex.get_image()
+	var size := Vector2(img.get_size())
+	var used := img.get_used_rect()
+	var rect := Rect2(Vector2(used.position) - size * 0.5, used.size)
+	var top := INF
+	for corner in [rect.position, rect.position + Vector2(rect.size.x, 0.0),
+			rect.position + Vector2(0.0, rect.size.y), rect.end]:
+		var p: Vector2 = (corner as Vector2) * GameConfig.PLAYER_SCALE
+		p = p.rotated(deg_to_rad(lean_deg))
+		p.y -= GameConfig.PLAYER_SPRITE_HEIGHT * GameConfig.PLAYER_SCALE * 0.5
+		top = minf(top, p.y)
+	return -top * node_scale
 
 
 func _report() -> void:

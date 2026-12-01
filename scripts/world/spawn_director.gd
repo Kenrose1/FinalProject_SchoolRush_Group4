@@ -29,13 +29,30 @@ const DOG_WARNING_TEXTURE := preload(
 const CAR_WARNING_TEXTURE := preload(
 	"res://assets/signs/exclamation/Exclamation Mark 2nd Outline 64px.png")
 
+## Number of recent rows whose blocked lanes are tracked so hazard rows can be
+## spread evenly across lanes instead of randomly loading one lane over time.
+const LANE_BALANCE_WINDOW := 6
+
+## No row may close a second lane while a dog or car is on the road (see
+## special_on_road): its own lane is reserved away from rows, so two lanes stay
+## closed at most and one is always reachable. This replaces the old practice of
+## slowing the dog down - rows get as close as 230 px at the end of the ramp, so
+## any distance gap worth keeping was wider than the gap between rows and the
+## dog froze for good.
+
 var hazards: Node2D = null
 var _rng := RandomNumberGenerator.new()
+## Blocked-lane lists from the last LANE_BALANCE_WINDOW rows, newest last.
+var _recent_blocked_rows: Array = []
 var _distance_since_row: float = GameConfig.ROW_GAP_START
 var _distance_since_pickup: float = 0.0
 var _pickup_gap: float = 0.0
 ## Luck upgrade: pickup and coin-run gaps shrink by this factor (<= 1.0).
 var _luck_gap_factor: float = 1.0
+## Speed upgrade: hazard rows spread out by the same factor the world speeds
+## up, so faster runs get the same hazard RATE instead of a hidden difficulty
+## spike (see GameConfig.shop_row_gap_scale).
+var _speed_gap_scale: float = 1.0
 ## Coin-run clock: one trail of 3-5 coins in a single reserved lane.
 var _distance_since_coin_run: float = 0.0
 var _next_coin_run_gap: float = GameConfig.COIN_RUN_GAP_MIN
@@ -45,6 +62,9 @@ var _next_dog_distance: float = GameConfig.DOG_FIRST_DISTANCE
 var _dog_reserved_lane: int = -1
 var _dog_warning: HazardWarning = null
 var _active_dog: Hazard = null
+## Cars currently on the road (warned ones are tracked separately). A car
+## overtakes rows, so while one is out the rows are held to a single lane.
+var _active_cars: Array[Hazard] = []
 ## Variant of the dog currently running (fixed at its spawn), used for the
 ## chase-bark pitch.
 var _active_dog_variant: int = 0
@@ -76,9 +96,13 @@ var _next_car_distance: float = GameConfig.CAR_FIRST_DISTANCE
 func setup(parent: Node2D, seed_value: int = 0) -> void:
 	hazards = parent
 	_rng.seed = seed_value
+	_recent_blocked_rows = []
 	# Luck upgrade makes both item clocks denser.
 	_luck_gap_factor = GameConfig.shop_luck_gap_factor(
 		GameState.shop_level(GameConfig.ShopUpgrade.LUCK))
+	# Speed upgrade widens the rows by the same factor it raises speed.
+	_speed_gap_scale = GameConfig.shop_row_gap_scale(
+		GameState.shop_level(GameConfig.ShopUpgrade.SPEED))
 	_pickup_gap = _rng.randf_range(GameConfig.PICKUP_GAP_MIN, GameConfig.PICKUP_GAP_MAX) \
 		* _luck_gap_factor
 	_next_coin_run_gap = _rng.randf_range(
@@ -90,6 +114,7 @@ func setup(parent: Node2D, seed_value: int = 0) -> void:
 	_dog_reserved_lane = -1
 	_dog_warning = null
 	_active_dog = null
+	_active_cars = []
 	_next_dog_variant = 0
 	_dog_speed = GameConfig.RUN_SPEED
 	_car_warnings = []
@@ -100,6 +125,7 @@ func setup(parent: Node2D, seed_value: int = 0) -> void:
 ## zone-agnostic row/pickup/coin clocks intact. Warning nodes are freed so their
 ## async finished callbacks cannot spawn a dog or car after the art has swapped.
 func reset_for_zone_swap(distance: float) -> void:
+	_recent_blocked_rows = []
 	var had_dog_warning := is_instance_valid(_dog_warning) \
 		and not _dog_warning.is_queued_for_deletion()
 	var had_active_dog := is_instance_valid(_active_dog) \
@@ -111,6 +137,7 @@ func reset_for_zone_swap(distance: float) -> void:
 
 	_dog_warning = null
 	_active_dog = null
+	_active_cars = []
 	_active_dog_variant = 0
 	_dog_barks_fired = 0
 	_dog_reserved_lane = -1
@@ -139,27 +166,31 @@ func reset_for_zone_swap(distance: float) -> void:
 ## [param zone] gates zone-restricted kinds (HOME furniture, street-only
 ## dog/car). [param home_length] is the run's home length in px, scaling the
 ## home kinds' fractional unlock distances; -1 falls back to the default.
+## [param mode] lets endless play keep tightening the rows past the campaign
+## ramp instead of plateauing.
 func tick(
 	delta: float,
 	speed: float,
 	distance: float,
 	zone: int = -1,
 	home_length: float = -1.0,
+	mode: int = GameConfig.RunMode.CAMPAIGN,
 ) -> void:
 	if hazards == null:
 		return
 	_refresh_dog_reservation()
+	_refresh_cars()
 	_update_dog_barks()
 	_refresh_coin_reservation()
 	if distance >= _next_dog_distance and _dog_reserved_lane < 0:
 		_try_start_dog_encounter(distance, speed, zone)
 
 	_distance_since_row += speed * delta
-	var gap := GameConfig.row_gap(distance)
+	var gap := GameConfig.row_gap(distance, mode) * _speed_gap_scale
 	while _distance_since_row >= gap:
 		_distance_since_row -= gap
 		spawn_row(distance, speed, zone, home_length)
-		gap = GameConfig.row_gap(distance)
+		gap = GameConfig.row_gap(distance, mode) * _speed_gap_scale
 
 	_distance_since_pickup += speed * delta
 	while _distance_since_pickup >= _pickup_gap:
@@ -188,8 +219,26 @@ func spawn_row(
 	zone: int = -1,
 	home_length: float = -1.0,
 ) -> Array[int]:
+	# Count how often each lane was blocked in the recent window so the pattern
+	# generator can favour the least-used lanes instead of randomly stacking
+	# hazards in one lane over many rows.
+	var recent_counts: Array[int] = [0, 0, 0]
+	for row in _recent_blocked_rows:
+		for lane in row:
+			recent_counts[lane] += 1
 	var lanes := generate_pattern(
-		distance, _rng, _dog_reserved_lane, _coin_run_lane, _car_reserved_lanes())
+		distance, _rng, _dog_reserved_lane, _coin_run_lane, _car_reserved_lanes(),
+		recent_counts)
+	# A special runs faster than the rows and overtakes them, so its own lane
+	# plus a two-lane row would shut all three at one x. Keeping the rows to one
+	# lane while one is out leaves a lane open at every x, with the special at
+	# full speed.
+	var lane_cap := 1 if special_on_road() else GameConfig.LANE_COUNT - 1
+	while lanes.size() > lane_cap:
+		lanes.pop_back()
+	_recent_blocked_rows.append(lanes.duplicate())
+	if _recent_blocked_rows.size() > LANE_BALANCE_WINDOW:
+		_recent_blocked_rows.pop_front()
 	# At most one car per row, and only when the cooldown allows one.
 	var allow_car := _car_allowed(distance, zone)
 	for lane in lanes:
@@ -331,6 +380,7 @@ func _on_car_warning_finished(lane: int) -> void:
 	)
 	car.position.x = GameConfig.SPAWN_X
 	car.passed_player.connect(_on_hazard_passed)
+	_active_cars.append(car)
 	car_entered.emit(lane, int(entry.get("variant", 0)))
 
 
@@ -365,6 +415,36 @@ func _try_start_dog_encounter(distance: float, speed: float, zone: int = -1) -> 
 	# Cue 1: the double-bark telegraph, right as the exclamation appears.
 	dog_warning_started.emit(_dog_reserved_lane, _next_dog_variant)
 	return true
+
+
+## True while a dog is warned or running: rows must not close a second lane.
+func dog_on_road() -> bool:
+	if _dog_reserved_lane >= 0:
+		return true
+	return is_instance_valid(_active_dog) and not _active_dog.is_queued_for_deletion()
+
+
+## True while any special that overtakes rows is out (dog or car).
+func special_on_road() -> bool:
+	return dog_on_road() or car_on_road()
+
+
+## True while a car is warned or driving: rows must not close a second lane.
+func car_on_road() -> bool:
+	if not _car_reserved_lanes().is_empty():
+		return true
+	for car in _active_cars:
+		if is_instance_valid(car) and not car.is_queued_for_deletion():
+			return true
+	return false
+
+
+## Drop cars that have despawned (a freed instance compares equal to null).
+func _refresh_cars() -> void:
+	for i in range(_active_cars.size() - 1, -1, -1):
+		var car := _active_cars[i]
+		if not is_instance_valid(car) or car.is_queued_for_deletion():
+			_active_cars.remove_at(i)
 
 
 func _occupied_dog_entry_lanes() -> Array[int]:
@@ -490,6 +570,7 @@ static func generate_pattern(
 	reserved_lane: int = -1,
 	also_reserved: int = -1,
 	more_reserved: Array[int] = [],
+	recent_counts: Array[int] = [],
 ) -> Array[int]:
 	var lanes: Array[int] = []
 	for lane in GameConfig.LANE_COUNT:
@@ -505,6 +586,16 @@ static func generate_pattern(
 		var swap := lanes[i]
 		lanes[i] = lanes[j]
 		lanes[j] = swap
+
+	# Spread hazard blocks across lanes: stable-sort the shuffled candidates by
+	# how often each lane was blocked in the recent window, least-used first.
+	# The shuffle above is the seeded tiebreak, so output stays deterministic.
+	if not recent_counts.is_empty():
+		lanes.sort_custom(func(a: int, b: int) -> bool:
+			var ca: int = recent_counts[a] if a < recent_counts.size() else 0
+			var cb: int = recent_counts[b] if b < recent_counts.size() else 0
+			return ca < cb
+		)
 
 	var progress := clampf(distance / GameConfig.ROW_GAP_RAMP_DISTANCE, 0.0, 1.0)
 	var two_lane_chance := lerpf(
