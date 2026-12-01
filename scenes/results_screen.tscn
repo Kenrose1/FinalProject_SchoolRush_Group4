@@ -225,7 +225,7 @@ text = "FINAL SCORE"
 
 [node name="ScoreValue" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
-size_flags_horizontal = 8
+size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.705882, 0.368627, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.7)
 theme_override_constants/shadow_offset_x = 2
@@ -233,6 +233,7 @@ theme_override_constants/shadow_offset_y = 2
 theme_override_fonts/font = ExtResource("2_xbold")
 theme_override_font_sizes/font_size = 32
 text = "000000"
+horizontal_alignment = 2
 
 [node name="BestCaption" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
@@ -243,7 +244,7 @@ text = "SESSION BEST"
 
 [node name="BestValue" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
-size_flags_horizontal = 8
+size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.94, 0.86, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
 theme_override_constants/shadow_offset_x = 2
@@ -251,6 +252,7 @@ theme_override_constants/shadow_offset_y = 2
 theme_override_fonts/font = ExtResource("2_xbold")
 theme_override_font_sizes/font_size = 30
 text = "000000"
+horizontal_alignment = 2
 
 [node name="DistanceCaption" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
@@ -261,7 +263,7 @@ text = "DISTANCE"
 
 [node name="DistanceValue" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
-size_flags_horizontal = 8
+size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.94, 0.86, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
 theme_override_constants/shadow_offset_x = 2
@@ -269,6 +271,7 @@ theme_override_constants/shadow_offset_y = 2
 theme_override_fonts/font = ExtResource("2_xbold")
 theme_override_font_sizes/font_size = 30
 text = "0 m"
+horizontal_alignment = 2
 
 [node name="ZoneCaption" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
@@ -279,7 +282,7 @@ text = "ZONE REACHED"
 
 [node name="ZoneValue" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
-size_flags_horizontal = 8
+size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.94, 0.86, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
 theme_override_constants/shadow_offset_x = 2
@@ -287,6 +290,7 @@ theme_override_constants/shadow_offset_y = 2
 theme_override_fonts/font = ExtResource("2_xbold")
 theme_override_font_sizes/font_size = 30
 text = "HOME"
+horizontal_alignment = 2
 
 [node name="ItemsCaption" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
@@ -297,7 +301,7 @@ text = "ITEMS RECOVERED"
 
 [node name="ItemsValue" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
-size_flags_horizontal = 8
+size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.94, 0.86, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
 theme_override_constants/shadow_offset_x = 2
@@ -305,6 +309,7 @@ theme_override_constants/shadow_offset_y = 2
 theme_override_fonts/font = ExtResource("2_xbold")
 theme_override_font_sizes/font_size = 30
 text = "0"
+horizontal_alignment = 2
 
 [node name="CoinsCaption" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
@@ -315,7 +320,7 @@ text = "COINS EARNED"
 
 [node name="CoinsValue" type="Label" parent="Center/Panel/VBox/StatsCard/Stats"]
 layout_mode = 2
-size_flags_horizontal = 8
+size_flags_horizontal = 3
 theme_override_colors/font_color = Color(1, 0.705882, 0.368627, 1)
 theme_override_colors/font_shadow_color = Color(0, 0, 0, 0.65)
 theme_override_constants/shadow_offset_x = 2
@@ -323,6 +328,7 @@ theme_override_constants/shadow_offset_y = 2
 theme_override_fonts/font = ExtResource("2_xbold")
 theme_override_font_sizes/font_size = 30
 text = "0"
+horizontal_alignment = 2
 
 [node name="NewBest" type="Label" parent="Center/Panel/VBox"]
 visible = false

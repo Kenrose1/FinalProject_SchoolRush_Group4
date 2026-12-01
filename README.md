@@ -1,4 +1,6 @@
-# <img src="icon.svg" width="40" alt=""> School Rush
+<h1 align="center">
+  <img src="docs/images/school-rush-logo.png" width="460" alt="School Rush">
+</h1>
 
 It’s 7:28 AM. The bell rings in two minutes. Help Elias get from home to school in this three-lane arcade runner. Dodge obstacles, collect school supplies, and stay ahead of the tanod.
 
