@@ -117,7 +117,6 @@ func _ready() -> void:
 	world._update_zone()
 	world._update_progress()
 	world._update_debug()
-	world.queue_redraw()
 	await _shot("m5_08_endless")
 	world.set_run_mode(GameConfig.RunMode.CAMPAIGN)
 	world.distance = 5880.0
@@ -132,7 +131,6 @@ func _ready() -> void:
 	world._update_zone()
 	world._update_progress()
 	world._update_debug()
-	world.queue_redraw()
 	await _wait(2)
 	await _shot("m5_03_street")
 
@@ -142,7 +140,6 @@ func _ready() -> void:
 	world._update_zone()
 	world._update_progress()
 	world._update_debug()
-	world.queue_redraw()
 	await _wait(2)
 	await _shot("m5_09_campaign_progress")
 	world.distance = world.home_zone_length + 1.0
@@ -168,7 +165,6 @@ func _ready() -> void:
 	world._update_zone()
 	world._update_progress()
 	world._update_debug()
-	world.queue_redraw()
 	await _wait(2)
 
 	for child in world.hazards.get_children():
@@ -180,7 +176,6 @@ func _ready() -> void:
 		_spawn_item(world, entry[0], entry[1], entry[2])
 	world._update_progress()
 	world._update_debug()
-	world.queue_redraw()
 	await _wait(2)
 	await _shot("m5_05_school")
 
@@ -202,7 +197,6 @@ func _ready() -> void:
 	world.score_hud.set_coins(23)
 	world._update_progress()
 	world._update_debug()
-	world.queue_redraw()
 	await _wait(2)
 	await _shot("m5_10_coin_run")
 	for suffix: String in ["", ".tmp", ".bak"]:

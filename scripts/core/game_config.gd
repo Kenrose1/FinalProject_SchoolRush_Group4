@@ -382,7 +382,7 @@ const HAZARD_DATA := {
 	## slack either side of the duck.
 	HazardKind.BARRICADE: {
 		"texture": "res://assets/hazards/haz_barricade.png",
-		"scale": 0.261, "hitbox_w": 96.0, "hitbox_h": 36.0,
+		"scale": 0.150, "hitbox_w": 96.0, "hitbox_h": 36.0,
 		"clearance": 0.0, "hitbox_y": 104.0,
 		"overhead": true, "frames": 0, "extra_speed": 0.0,
 		"zones": [Zone.STREET],
@@ -968,7 +968,7 @@ const HUD_MARGIN := Vector2(28.0, 24.0)
 # --- Debug -------------------------------------------------------------------
 
 ## F3 toggles a read-only tuning overlay. Keep off for release builds.
-const DEBUG_OVERLAY := true
+const DEBUG_OVERLAY := false
 
 # --- Pure helpers ------------------------------------------------------------
 

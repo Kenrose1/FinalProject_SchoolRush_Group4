@@ -15,9 +15,13 @@
 [ext_resource type="AudioStream" path="res://assets/sounds/tier_up.wav" id="14_tier"]
 [ext_resource type="AudioStream" path="res://assets/sounds/failed.mp3" id="15_fail_sting"]
 [ext_resource type="AudioStream" path="res://assets/sounds/failedbackground.mp3" id="16_fail_music"]
+[ext_resource type="Script" path="res://scripts/world/scrolling_backdrop.gd" id="17_backdrop"]
 
 [node name="RunWorld" type="Node2D" unique_id=894551756]
 script = ExtResource("1_world")
+
+[node name="ScrollingBackdrop" type="Node2D" parent="."]
+script = ExtResource("17_backdrop")
 
 [node name="Hazards" type="Node2D" parent="." unique_id=1347232564]
 
